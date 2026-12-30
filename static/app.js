@@ -128,6 +128,14 @@ const mini = r => r ? `<span class="mini" aria-label="${r/2} stars"><span class=
 const isFav = (k, v) => S.fav[k].includes(v);
 const heart = (k, v, label) => { const on = isFav(k, v); return `<button class="tick heart${on?' on':''}" data-act="fav" data-k="${k}" data-v="${esc(v)}" aria-pressed="${on}" aria-label="${on?'Remove favourite':'Favourite'}: ${esc(label)}">${HEART(on)}</button>`; };
 const loadingView = label => `<div class="wrap loading"><i></i><span>${esc(label)}</span></div>`;
+/* Back: returns to wherever you came from inside Sleeve, or to a sensible parent page if you arrived directly. */
+/* Each history entry remembers how many Sleeve pages deep it is, so Back knows whether there's somewhere to go back to. */
+function trackDepth() {
+  if (typeof history.state?.n === 'number') inAppHistory = history.state.n;
+  else { inAppHistory = location.hash && lastHash !== null ? inAppHistory + 1 : 0; history.replaceState({n:inAppHistory}, ''); }
+}
+let inAppHistory = 0;
+const backBar = fallback => `<div class="wrap backbar"><button class="back" type="button" data-act="back" data-fb="${esc(fallback)}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>Back</button></div>`;
 const errorView = msg => `<div class="wrap"><div class="err"><b>Couldn't load this.</b> ${esc(msg)} <button class="btn" data-act="retry" style="margin-left:8px">Try again</button></div></div>`;
 
 /* Show a loading message if data takes more than a moment. */
@@ -191,7 +199,7 @@ async function vArtist(id, tok) {
   const next = a.releases.find(r => r.g === 'Albums' && !isOn(r.id)) || a.releases.find(r => counted().includes(r.g) && !isOn(r.id));
   const groups = GROUPS.filter(g => a.releases.some(r => r.g === g));
   if (flt !== 'All' && !groups.includes(flt)) flt = 'All';
-  return `<section class="band artist-hero"${a.pic ? ` style="--pic:url(&quot;${esc(a.pic)}&quot;)"` : ''}><div class="wrap ahead">
+  return `<section class="band artist-hero"${a.pic ? ` style="--pic:url(&quot;${esc(a.pic)}&quot;)"` : ''}>${backBar('home')}<div class="wrap ahead">
     <div><span class="mute">Artist</span><div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap"><h1>${esc(a.name)}</h1>${heart('a', a.id, a.name)}</div>
       <div class="meta" id="ameta">${esc([S.artists[id].genre, a.first ? 'first release ' + a.first : '', a.fans ? fans(a.fans) : ''].filter(Boolean).join(' · '))}</div>
       ${next ? `<p style="margin-top:22px">Up next for you: <a class="crumb" href="#release/${next.id}">${esc(next.t)}</a> <span class="mute">${next.y ? '(' + next.y + ')' : ''}</span></p>` : all ? '<p style="margin-top:22px"><b>Discography complete.</b></p>' : ''}
@@ -217,7 +225,7 @@ async function vRelease(id, tok) {
   if (S.log[id] || S.fav.r.includes(id)) remember(id);
   const e = S.log[id] || {r:0, t:'', l:0}, heard = new Set(heardOf(id));
   let disc = null;
-  return `<section class="band"><div class="wrap rel">
+  return `<section class="band">${backBar(r.aid ? 'artist/' + r.aid : 'home')}<div class="wrap rel">
     <div>${cover(id, r.t, 500)}</div>
     <div>
       ${r.aid ? `<a class="crumb" href="#artist/${r.aid}">${esc(r.an)}</a>` : `<span>${esc(r.an)}</span>`}
@@ -525,7 +533,7 @@ async function render(keep) {
 const SCROLL = {};
 let forward = false;
 document.addEventListener('click', e => { if (e.target.closest('a[href^="#"]')) forward = true; }, true);
-addEventListener('hashchange', e => { SCROLL[new URL(e.oldURL).hash.slice(1) || 'home'] = scrollY; render(false); });
+addEventListener('hashchange', e => { SCROLL[new URL(e.oldURL).hash.slice(1) || 'home'] = scrollY; trackDepth(); render(false); });
 
 /* Start loading an artist or album as soon as you point at a link to it. */
 function prefetch(href) {
@@ -548,6 +556,7 @@ document.addEventListener('click', e => {
   const b = e.target.closest('[data-act]'); if (!b || b.disabled) return;
   const {act, id} = b.dataset, i = +b.dataset.i, title = () => info(id)?.t || 'release';
   if (act === 'retry') render(true);
+  if (act === 'back') { if (inAppHistory > 0) history.back(); else location.hash = b.dataset.fb || 'home'; return; }
   if (act === 'signout') return signOut(false);
   if (act === 'signout-all') return signOut(true);
   if (act === 'resend') return resend();
@@ -656,6 +665,7 @@ new MutationObserver(() => { for (const c of document.querySelectorAll('.stack t
 
 /* ================= boot ================= */
 async function boot() {
+  trackDepth();
   try { ME = await api('me'); } catch (e) { $('app').innerHTML = errorView(e.message); return; }
   S = blank();
   if (ME.user) {
