@@ -17,7 +17,8 @@ const HEART = on => `<svg viewBox="0 0 24 24" fill="${on?'currentColor':'none'}"
 
 /* ================= API (our server, which talks to MusicBrainz) ================= */
 async function api(path) {
-  const r = await fetch('/api/' + path);
+  let r;
+  try { r = await fetch('/api/' + path); } catch { throw new Error("Can't reach the Sleeve server. Is it still running?"); }
   const j = await r.json().catch(() => ({error: 'Unexpected response from the server'}));
   if (!r.ok) throw new Error(j.error || 'Something went wrong');
   return j;
@@ -116,7 +117,8 @@ const errorView = msg => `<div class="wrap"><div class="err"><b>Couldn't load th
 /* Show a loading message if data takes more than a moment (first visits hit MusicBrainz). */
 async function need(p, label, tok) {
   const t = setTimeout(() => { if (tok === navTok) $('app').innerHTML = loadingView(label); }, 150);
-  try { return await p; } finally { clearTimeout(t); }
+  const t2 = setTimeout(() => { if (tok === navTok) $('app').innerHTML = loadingView(label + ' MusicBrainz is busy right now, so this may take up to a minute.'); }, 8000);
+  try { return await p; } finally { clearTimeout(t); clearTimeout(t2); }
 }
 
 /* ================= views ================= */
@@ -444,12 +446,14 @@ q.addEventListener('input', () => {
   if (s.length < 2) { res.classList.remove('on'); return; }
   st = setTimeout(async () => {
     showRes('<p class="mute">Searching…</p>');
+    const slow = setTimeout(() => { if (q.value.trim() === s && !res.querySelector('a')) showRes('<p class="mute">Still searching. MusicBrainz is busy right now, so this can take up to a minute.</p>'); }, 5000);
     try {
       const rows = (await search(s, 'artist')).slice(0, 5);
       if (q.value.trim() !== s) return;
       showRes(rows.map(r => `<a href="#artist/${r.id}">${initial(r.name)}<span><b>${esc(r.name)}</b><small>${esc([r.type, r.area, r.disambiguation].filter(Boolean).join(' · '))}</small></span></a>`).join('')
         + `<a class="more" href="#search/album/${encodeURIComponent(s)}">Albums and songs matching "${esc(s)}"</a>`);
     } catch (err) { if (q.value.trim() === s) showRes(`<p class="mute">${esc(err.message)}</p>`); }
+    finally { clearTimeout(slow); }
   }, 450);
 });
 $('sform').addEventListener('submit', e => {

@@ -46,23 +46,29 @@ class MusicBrainz:
             self._db.commit()
         return json.loads(body)
 
+    def _slot(self):
+        """Reserve the next request slot, at least 1.1s after the last one.
+
+        Only the reservation is locked, so one slow response never holds up others.
+        """
+        with self._rate_lock:
+            start = max(time.time(), self._last + 1.1)
+            self._last = start
+        time.sleep(max(0.0, start - time.time()))
+
     def _fetch(self, url, tries=4):
         for attempt in range(tries):
-            with self._rate_lock:  # one request at a time, at least 1.1s apart
-                wait = self._last + 1.1 - time.time()
-                if wait > 0:
-                    time.sleep(wait)
-                self._last = time.time()
-                try:
-                    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
-                    with urllib.request.urlopen(req, timeout=20) as r:
-                        return r.read().decode("utf-8")
-                except urllib.error.HTTPError as e:
-                    if e.code not in (429, 503) or attempt == tries - 1:
-                        raise
-                except (urllib.error.URLError, TimeoutError, OSError):
-                    if attempt == tries - 1:  # slow or dropped connection: retry
-                        raise
+            self._slot()
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
+                with urllib.request.urlopen(req, timeout=15) as r:
+                    return r.read().decode("utf-8")
+            except urllib.error.HTTPError as e:
+                if e.code not in (429, 503) or attempt == tries - 1:
+                    raise
+            except (urllib.error.URLError, TimeoutError, OSError):
+                if attempt == tries - 1:  # slow or dropped connection: retry
+                    raise
             time.sleep(1.5 * (attempt + 1))  # MusicBrainz busy: back off and retry
         raise RuntimeError("unreachable")
 
