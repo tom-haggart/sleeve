@@ -5,6 +5,7 @@
 API
     GET /api/search?q=...&type=artist|album|song
     GET /api/artist/<id>         artist details and discography (Deezer ids)
+    GET /api/artist/<id>/genre   the artist's genre (loaded after the page, it costs a request)
     GET /api/release/<id>        an album, EP or single with its tracklist
     GET /api/state               your saved logs, ratings, lists...
     PUT /api/state               save them (JSON body)
@@ -16,6 +17,7 @@ import mimetypes
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -34,18 +36,23 @@ dz = Deezer(os.path.join(DATA, "deezer-cache.sqlite"))
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
-        sys.stderr.write("  " + (fmt % args) + "\n")
+        ms = (time.time() - getattr(self, "_started", time.time())) * 1000
+        sys.stderr.write(f"  {fmt % args}  {ms:.0f}ms\n")
 
-    def send_json(self, obj, code=200):
+    def send_json(self, obj, code=200, cache=False):
         body = json.dumps(obj).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        # Catalogue data can be reused by the browser for a few minutes; your own data never is.
+        self.send_header("Cache-Control", "private, max-age=600" if cache and code == 200 else "no-store")
+        ms = (time.time() - getattr(self, "_started", time.time())) * 1000
+        self.send_header("Server-Timing", f"app;dur={ms:.0f}")  # visible in the browser's network panel
         self.end_headers()
         self.wfile.write(body)
 
     def do_GET(self):
+        self._started = time.time()
         url = urllib.parse.urlparse(self.path)
         parts = [p for p in url.path.split("/") if p]
         if parts[:1] != ["api"]:
@@ -57,10 +64,12 @@ class Handler(BaseHTTPRequestHandler):
                 kind = (qs.get("type") or ["artist"])[0]
                 if not q or kind not in ("artist", "album", "song"):
                     return self.send_json([])
-                return self.send_json(dz.search(q, kind))
+                return self.send_json(dz.search(q, kind), cache=True)
             if len(parts) == 3 and parts[1] in ("artist", "release") and ID.match(parts[2]):
                 fn = dz.artist if parts[1] == "artist" else dz.release
-                return self.send_json(fn(parts[2]))
+                return self.send_json(fn(parts[2]), cache=True)
+            if len(parts) == 4 and parts[1] == "artist" and parts[3] == "genre" and ID.match(parts[2]):
+                return self.send_json(dz.genre(parts[2]), cache=True)
             if parts == ["api", "state"]:
                 if not os.path.exists(STATE):
                     return self.send_json(None)

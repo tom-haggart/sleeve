@@ -58,7 +58,7 @@ function snapArtist(a) {
   a.releases.forEach(r => { KNOWN[r.id] = {...KNOWN[r.id], ...r, an:a.name, aid:a.id}; if (S.log[r.id] || S.fav.r.includes(r.id)) remember(r.id); });
   const ids = Object.fromEntries(GROUPS.map(g => [g, a.releases.filter(r => r.g === g).map(r => r.id)]));
   const prev = S.artists[a.id];
-  S.artists[a.id] = {name:a.name, genre:a.genre, pic:a.pic, ids};
+  S.artists[a.id] = {name:a.name, genre:prev?.genre || '', pic:a.pic, ids};
   if (JSON.stringify(prev) !== JSON.stringify(S.artists[a.id])) persist();
 }
 
@@ -103,10 +103,13 @@ function placeholder(id) {
   if (p === 3) s = `<rect x="20" y="20" width="60" height="60" fill="none" stroke="${b}" stroke-width="7"/><rect x="38" y="38" width="24" height="24" fill="${b}"/>`;
   return `<svg class="cv" viewBox="0 0 100 100" aria-hidden="true"><rect width="100" height="100" fill="${a}"/>${s}</svg>`;
 }
+/* Artwork fades in as it arrives; anything already seen shows straight away on re-render. */
+const LOADED = new Set();
+document.addEventListener('load', e => { const t = e.target; if (t.tagName === 'IMG') { t.classList.add('ld'); LOADED.add(t.getAttribute('src')); } }, true);
 const urlOf = id => KNOWN[id]?.c || S.meta[id]?.c || Object.values(S.songs).find(s => s.rg === id)?.c || '';
 const cover = (id, title, size = 250) => { let u = urlOf(id); if (!u) return placeholder(id); if (size > 250) u = u.replace('/250x250-', '/1000x1000-');
-  return `<img class="cv" src="${esc(u)}" alt="${esc(title)} cover" loading="lazy" data-id="${esc(id)}">`; };
-const avatar = (pic, name) => pic ? `<img class="av" src="${esc(pic)}" alt="" loading="lazy">` : initial(name);
+  return `<img class="cv${LOADED.has(u) ? ' ld' : ''}" src="${esc(u)}" alt="${esc(title)} cover" loading="lazy" decoding="async" data-id="${esc(id)}">`; };
+const avatar = (pic, name) => pic ? `<img class="av${LOADED.has(pic) ? ' ld' : ''}" src="${esc(pic)}" alt="" loading="lazy">` : initial(name);
 const fmtFans = new Intl.NumberFormat('en-GB', {notation:'compact', maximumFractionDigits:1});
 const fans = n => fmtFans.format(n).toUpperCase() + ' fans';
 /* Remember covers from search results so they can be drawn anywhere. */
@@ -180,13 +183,14 @@ async function vSearch(type, q, tok) {
 async function vArtist(id, tok) {
   const a = await need(getArtist(id), 'Loading the discography…', tok);
   snapArtist(a);
+  if (!S.artists[id].genre) loadGenre(id, tok);
   const p = pct(id), all = idsOf(id).length;
   const next = a.releases.find(r => r.g === 'Albums' && !isOn(r.id)) || a.releases.find(r => counted().includes(r.g) && !isOn(r.id));
   const groups = GROUPS.filter(g => a.releases.some(r => r.g === g));
   if (flt !== 'All' && !groups.includes(flt)) flt = 'All';
   return `<section class="band artist-hero"${a.pic ? ` style="--pic:url(&quot;${esc(a.pic)}&quot;)"` : ''}><div class="wrap ahead">
     <div><span class="mute">Artist</span><div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap"><h1>${esc(a.name)}</h1>${heart('a', a.id, a.name)}</div>
-      <div class="meta">${esc([a.genre, a.first ? 'first release ' + a.first : '', a.fans ? fans(a.fans) : ''].filter(Boolean).join(' · '))}</div>
+      <div class="meta" id="ameta">${esc([S.artists[id].genre, a.first ? 'first release ' + a.first : '', a.fans ? fans(a.fans) : ''].filter(Boolean).join(' · '))}</div>
       ${next ? `<p style="margin-top:22px">Up next for you: <a class="crumb" href="#release/${next.id}">${esc(next.t)}</a> <span class="mute">${next.y ? '(' + next.y + ')' : ''}</span></p>` : all ? '<p style="margin-top:22px"><b>Discography complete.</b></p>' : ''}
     </div>
     <div class="meter"><div class="pct">${p}%</div><p>${done(id)} of ${all} ${S.count === 'all' ? 'releases' : 'albums and EPs'} logged</p>${seg(id, true)}
@@ -322,7 +326,7 @@ function vProfile() {
     <div class="head2"><h2>Rotation</h2><span class="src">Picked by hand · Spotify sync coming later</span></div>
     <h3 class="rh">Top artists</h3>
     <div class="rots">${[0,1,2].map(i => { const aid = S.rot.a[i], a = S.artists[aid]; return a
-      ? `<a class="rot" href="#artist/${aid}">${a.pic ? `<img class="rart" src="${esc(a.pic)}" alt="">` : initial(a.name, 'rart')}<b>${esc(a.name)}</b><small>${esc(a.genre || '')}</small></a>`
+      ? `<a class="rot" href="#artist/${aid}">${a.pic ? `<img class="rart${LOADED.has(a.pic) ? ' ld' : ''}" src="${esc(a.pic)}" alt="">` : initial(a.name, 'rart')}<b>${esc(a.name)}</b><small>${esc(a.genre || '')}</small></a>`
       : '<div class="rot"><div class="rph">Empty</div></div>'; }).join('')}</div>
     <h3 class="rh">Top songs</h3>
     <ol class="rsongs">${[0,1,2].map(i => { const rid = S.rot.s[i], s = S.songs[rid]; return s
@@ -376,9 +380,28 @@ async function render(keep) {
   if (tok !== navTok) return;  // the user moved on while we were loading
   const y = scrollY;
   $('app').innerHTML = html;
-  if (h !== lastHash) { lastHash = h; if (!keep) scrollTo(0, 0); } else scrollTo(0, y);
+  if (h !== lastHash) { lastHash = h; if (!keep) scrollTo(0, forward ? 0 : SCROLL[h] || 0); forward = false; } else scrollTo(0, y);
 }
-addEventListener('hashchange', () => render(false));
+const SCROLL = {};
+let forward = false;
+document.addEventListener('click', e => { if (e.target.closest('a[href^="#"]')) forward = true; }, true);
+addEventListener('hashchange', e => { SCROLL[new URL(e.oldURL).hash.slice(1) || 'home'] = scrollY; render(false); });
+
+/* Start loading an artist or album as soon as you point at a link to it. */
+function prefetch(href) {
+  const m = /^#(artist|release)\/(\d+)$/.exec(href || '');
+  if (m) (m[1] === 'artist' ? getArtist : getRelease)(m[2]).catch(() => {});
+}
+for (const ev of ['pointerover', 'focusin', 'touchstart']) document.addEventListener(ev, e => prefetch(e.target.closest?.('a[href^="#"]')?.getAttribute('href')), {passive:true});
+
+/* Genre costs an extra Deezer request, so it's filled in after the page appears. */
+function loadGenre(id, tok) {
+  cached('g:' + id, () => api(`artist/${id}/genre`)).then(({genre}) => {
+    if (!genre || !S.artists[id]) return;
+    S.artists[id].genre = genre; persist();
+    const el = $('ameta'); if (el && tok === navTok) el.textContent = [genre, ...el.textContent.split(' · ').filter(Boolean)].join(' · ');
+  }).catch(() => {});
+}
 
 /* ================= events ================= */
 document.addEventListener('click', e => {
@@ -460,6 +483,7 @@ q.addEventListener('input', () => {
     try {
       const rows = (await search(s, 'artist')).slice(0, 5);
       if (q.value.trim() !== s) return;
+      if (rows[0]) prefetch('#artist/' + rows[0].id);
       showRes(rows.map(r => `<a href="#artist/${r.id}">${avatar(r.pic, r.name)}<span><b>${esc(r.name)}</b><small>Artist${r.fans ? ' · ' + fans(r.fans) : ''}</small></span></a>`).join('')
         + `<a class="more" href="#search/album/${encodeURIComponent(s)}">Albums and songs matching "${esc(s)}"</a>`);
     } catch (err) { if (q.value.trim() === s) showRes(`<p class="mute">${esc(err.message)}</p>`); }

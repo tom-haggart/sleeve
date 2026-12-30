@@ -291,3 +291,8 @@ img.cv{object-fit:cover;background:var(--soft)}
 .artist-hero .ahead{min-height:clamp(240px,30vw,360px)}
 .artist-hero h1{font-size:clamp(40px,7vw,76px)}
 img.av,img.rart{object-fit:cover;padding:0}
+
+/* artwork fades in as it loads */
+img.cv,img.av,img.rart{opacity:0;transition:opacity .25s ease}
+img.cv.ld,img.av.ld,img.rart.ld{opacity:1}
+@media(prefers-reduced-motion:reduce){img.cv,img.av,img.rart{transition:none}}

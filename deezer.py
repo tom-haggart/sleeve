@@ -1,18 +1,19 @@
 """Deezer catalogue client and the functions that turn its responses into Sleeve's shapes.
 
-Deezer's public API needs no key and answers in well under a second. It allows about
-50 requests per 5 seconds per IP, so requests are spaced slightly, and every response is
-cached in SQLite for a day.
+Deezer's public API needs no key and answers in 250-600 ms. It allows about 50 requests
+per 5 seconds per IP, so requests are spaced slightly, and every response is cached in SQLite.
 """
 import json
 import os
 import re
 import sqlite3
+import sys
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import Future, ThreadPoolExecutor
 
 API = "https://api.deezer.com/"
 CACHE_HOURS = 24
@@ -32,35 +33,80 @@ class ApiError(Exception):
     pass
 
 
+def log(msg):
+    sys.stderr.write("  " + msg + "\n")
+
+
 class Deezer:
-    def __init__(self, cache_path):
-        os.makedirs(os.path.dirname(cache_path), exist_ok=True)
+    """Deezer client with a SQLite cache.
+
+    - Fresh cache (under CACHE_HOURS): answered from disk in a few milliseconds.
+    - Stale cache: answered from disk straight away, refreshed in the background.
+    - Two requests for the same URL at once share one network call.
+    - Independent requests (artist info, discography pages) run in parallel.
+    """
+
+    def __init__(self, cache_path, fetch=None):
+        os.makedirs(os.path.dirname(cache_path) or ".", exist_ok=True)
         self._db = sqlite3.connect(cache_path, check_same_thread=False)
         self._db.execute("create table if not exists cache (url text primary key, body text, ts real)")
         self._db_lock = threading.Lock()
         self._rate_lock = threading.Lock()
         self._last = 0.0
+        self._inflight = {}
+        self._inflight_lock = threading.Lock()
+        self.pool = ThreadPoolExecutor(max_workers=6)
+        self._fetch_raw = fetch or self._http  # injectable for tests
+        self.fetches = 0  # network calls made, for tests and measurement
 
     def get(self, path, **params):
         url = API + path + ("?" + urllib.parse.urlencode(params) if params else "")
         with self._db_lock:
             row = self._db.execute("select body, ts from cache where url = ?", (url,)).fetchone()
-        if row and time.time() - row[1] < CACHE_HOURS * 3600:
+        if row:
+            if time.time() - row[1] >= CACHE_HOURS * 3600:
+                self.pool.submit(self._load, url)  # stale: serve now, refresh quietly
             return json.loads(row[0])
-        body = self._fetch(url)
-        data = json.loads(body)
-        if isinstance(data, dict) and "error" in data:
-            # Deezer reports errors inside a 200 response; code 4 means slow down.
-            if data["error"].get("code") == 4:
-                time.sleep(2)
-                return self.get(path, **params)
-            raise ApiError(data["error"].get("message", "Deezer error"))
-        with self._db_lock:
-            self._db.execute("insert or replace into cache values (?, ?, ?)", (url, body, time.time()))
-            self._db.commit()
-        return data
+        return self._load(url)
 
-    def _fetch(self, url, tries=3):
+    def _load(self, url):
+        with self._inflight_lock:
+            fut = self._inflight.get(url)
+            owner = fut is None
+            if owner:
+                fut = self._inflight[url] = Future()
+        if not owner:
+            return fut.result()  # someone is already fetching this URL
+        try:
+            data = self._fetch_json(url)
+            fut.set_result(data)
+            return data
+        except Exception as e:
+            fut.set_exception(e)
+            raise
+        finally:
+            with self._inflight_lock:
+                self._inflight.pop(url, None)
+
+    def _fetch_json(self, url):
+        for _ in range(3):
+            started = time.time()
+            body = self._fetch_raw(url)
+            self.fetches += 1
+            log(f"deezer {int((time.time() - started) * 1000):4d}ms {url[len(API):]}")
+            data = json.loads(body)
+            if isinstance(data, dict) and "error" in data:
+                if data["error"].get("code") == 4:  # Deezer's "slow down": wait and retry
+                    time.sleep(2)
+                    continue
+                raise ApiError(data["error"].get("message", "Deezer error"))
+            with self._db_lock:
+                self._db.execute("insert or replace into cache values (?, ?, ?)", (url, body, time.time()))
+                self._db.commit()
+            return data
+        raise ApiError("Deezer is rate limiting requests, try again shortly")
+
+    def _http(self, url, tries=3):
         for attempt in range(tries):
             with self._rate_lock:  # reserve a slot; the request itself runs unlocked
                 start = max(time.time(), self._last + 0.12)
@@ -86,31 +132,32 @@ class Deezer:
             return shape_track_search(self.get("search/track", q=q, limit=20))
         raise ValueError(kind)
 
+    def _albums(self, aid):
+        first = self.get(f"artist/{aid}/albums", limit=100, index=0)
+        total = min(first.get("total", 0), 500)
+        rest = [self.pool.submit(self.get, f"artist/{aid}/albums", limit=100, index=i) for i in range(100, total, 100)]
+        return first.get("data", []) + [a for f in rest for a in f.result().get("data", [])]
+
     def artist(self, aid):
-        info = self.get(f"artist/{aid}")
-        albums, index = [], 0
-        while index < 400:  # pages of 100
-            page = self.get(f"artist/{aid}/albums", limit=100, index=index)
-            albums += page.get("data", [])
-            if "next" not in page:
-                break
-            index += 100
-        releases = shape_releases(albums)
-        genre = ""
-        studio = [r for r in releases if r["g"] == "Albums"]
-        if studio:  # Deezer keeps genres on albums, not artists: use the latest album's
-            try:
-                genre = (self.get(f"album/{studio[-1]['id']}").get("genres", {}).get("data") or [{}])[0].get("name", "")
-            except (ApiError, OSError):
-                pass
+        info = self.pool.submit(self.get, f"artist/{aid}")  # in parallel with the discography
+        releases = shape_releases(self._albums(aid))
+        info = info.result()
         years = [r["y"] for r in releases if r["y"]]
         return {"id": str(info["id"]), "name": info["name"], "pic": info.get("picture_xl") or "",
-                "fans": info.get("nb_fan", 0), "genre": genre, "first": min(years) if years else None,
-                "releases": releases}
+                "fans": info.get("nb_fan", 0), "first": min(years) if years else None, "releases": releases}
+
+    def genre(self, aid):
+        """Deezer keeps genres on albums, not artists: use the latest studio album's. Loaded after the page."""
+        studio = [r for r in shape_releases(self._albums(aid)) if r["g"] == "Albums"]
+        if not studio:
+            return {"genre": ""}
+        album = self.get(f"album/{studio[-1]['id']}")
+        return {"genre": ((album.get("genres") or {}).get("data") or [{}])[0].get("name", "")}
 
     def release(self, rid):
+        tracks = self.pool.submit(self.get, f"album/{rid}/tracks", limit=300)  # in parallel with the album
         a = self.get(f"album/{rid}")
-        tracks = self.get(f"album/{rid}/tracks", limit=300).get("data", [])
+        tracks = tracks.result().get("data", [])
         kind = KINDS.get(a.get("record_type"), "Other")
         return {"id": str(a["id"]), "t": a["title"], "y": year_of(a.get("release_date")), "k": kind, "g": group_of(kind),
                 "an": a.get("artist", {}).get("name", ""), "aid": str(a.get("artist", {}).get("id", "")),
