@@ -71,7 +71,16 @@ const counted = () => S.count === 'all' ? GROUPS : ['Albums','EPs'];
 const idsOf = aid => { const a = S.artists[aid]; return a ? counted().flatMap(g => a.ids[g] || []) : []; };
 const done = aid => idsOf(aid).filter(isOn).length;
 const pct = aid => { const n = idsOf(aid).length; return n ? Math.round(done(aid) / n * 100) : 0; };
-const seg = (aid, big) => `<div class="seg${big?' big':''}">${idsOf(aid).map(id => `<i class="${isOn(id)?'on':''}" title="${esc(info(id)?.t)}"></i>`).join('')}</div>`;
+/* Progress: one block per release while they fit; big catalogues wrap into a grid of squares
+   on the artist page, and become a smooth bar in compact lists. */
+const BLOCKS_MAX = 24, GRID_MAX = 200;
+const seg = (aid, big) => {
+  const ids = idsOf(aid), n = ids.length, label = `${done(aid)} of ${n} logged`;
+  const blocks = cls => `<div class="seg${cls}" role="img" aria-label="${label}">${ids.map(id => `<i class="${isOn(id)?'on':''}" title="${esc(info(id)?.t)}"></i>`).join('')}</div>`;
+  if (n <= BLOCKS_MAX) return blocks(big ? ' big' : '');
+  if (big && n <= GRID_MAX) return blocks(' grid');
+  return `<div class="segbar${big?' big':''}" role="img" aria-label="${label}"><b style="width:${pct(aid)}%"></b></div>`;
+};
 const logKey = e => (e.d || '') + String(e.at || 0).padStart(14, '0');
 const stamp = id => S.log[id]?.l ? (S.log[id].at || 0) : Date.now();
 const allTracks = id => [...new Set((KNOWN[id]?.tracks || []).map(t => t.rid))];

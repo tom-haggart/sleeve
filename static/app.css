@@ -355,3 +355,11 @@ body.signed-out header.top, body.signed-out footer{display:none}
 .rsongs .srow{display:flex;gap:12px;align-items:center;border:1.5px solid var(--line);padding:8px;height:100%}
 @media(max-width:560px){.connect{flex-direction:column}}
 details.manual>summary{font-weight:600;cursor:pointer;min-height:32px;margin-top:4px}
+
+/* progress for big catalogues */
+.seg.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(13px,1fr));gap:3px;height:auto}
+.seg.grid i{aspect-ratio:1;border-width:1.5px}
+.segbar{height:14px;border:1.5px solid var(--line);border-radius:3px;background:#fff;overflow:hidden}
+.segbar.big{height:26px}
+.segbar b{display:block;height:100%;background:var(--ink);transition:width .4s ease}
+@media(prefers-reduced-motion:reduce){.segbar b{transition:none}}
