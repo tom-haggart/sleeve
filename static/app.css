@@ -304,3 +304,29 @@ img.cv.ld,img.av.ld,img.rart.ld{opacity:1}
 .logo.spin i{animation:spin-record .7s cubic-bezier(.2,.8,.3,1)}
 @keyframes spin-record{from{transform:rotate(0)}to{transform:rotate(400deg)}}
 @media(prefers-reduced-motion:reduce){.logo i{transition:none}.logo:hover i{transform:none}.logo.spin i{animation:none}}
+
+/* ---------- sign-in screens ---------- */
+body.signed-out header.top, body.signed-out footer{display:none}
+.auth{min-height:100vh;display:flex;align-items:center}
+.authbox{max-width:420px;margin:0 auto;border:1.5px solid var(--line);padding:clamp(22px,5vw,40px);background:#fff;box-shadow:8px 8px 0 var(--ink)}
+.authbox .logo{margin-bottom:28px}
+.authbox h1{font-size:clamp(30px,6vw,40px)}
+.authbox .lede{margin:10px 0 0}
+.authbox form{margin-top:4px}
+.authbox input[type=email],.authbox input[type=password],.account input[type=email],.account input[type=password]{width:100%;border:1.5px solid var(--line);border-radius:10px;padding:10px 12px;font-size:16px;background:#fff;min-height:46px}
+.authbox input:focus-visible,.account input:focus-visible{outline:3px solid var(--acc);outline-offset:1px}
+.btn.wide{width:100%;margin-top:22px}
+.gbtn{width:100%;margin-top:24px}
+.gbtn svg{width:18px;height:18px}
+.or{display:flex;align-items:center;gap:12px;margin:22px 0 2px;color:var(--mute);font-size:14px}
+.or::before,.or::after{content:"";flex:1;border-top:1.5px solid var(--line);opacity:.25}
+.alt{margin:20px 0 0;text-align:center;font-size:15px}
+.alt.left{text-align:left;margin-top:10px;font-size:14px}
+.aerr{border-left:4px solid var(--acc);padding:8px 12px;margin:18px 0 0;background:#fff4f2;font-size:15px}
+.aerr[hidden]{display:none}
+.hint code{font-size:13px}
+.account details{border-top:1.5px solid var(--line);margin-top:20px;padding-top:14px;max-width:480px}
+.account summary{font-weight:600;cursor:pointer;min-height:32px}
+.account form .btn{margin-top:16px}
+.btn.danger{border-color:var(--acc);color:var(--acc)}
+.btn.danger:hover{background:var(--acc);color:#fff}

@@ -16,11 +16,14 @@ const PLUS = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-
 const HEART = on => `<svg viewBox="0 0 24 24" fill="${on?'currentColor':'none'}" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round" aria-hidden="true"><path d="M12 20s-7.5-4.6-9.3-9.2C1.5 7.6 3.6 4.5 6.9 4.5c2 0 3.6 1.1 5.1 3 1.5-1.9 3.1-3 5.1-3 3.3 0 5.4 3.1 4.2 6.3C19.5 15.4 12 20 12 20z"/></svg>`;
 
 /* ================= API (our server, which talks to Deezer) ================= */
-async function api(path) {
+let ME = null;  // {user, csrf, google, mail} from /api/me
+async function api(path, body, method = 'POST') {
+  const opts = body === undefined ? {} : {method, headers:{'Content-Type':'application/json', 'X-CSRF-Token':ME?.csrf || ''}, body:JSON.stringify(body)};
   let r;
-  try { r = await fetch('/api/' + path); } catch { throw new Error("Can't reach the Sleeve server. Is it still running?"); }
+  try { r = await fetch('/api/' + path, {credentials:'same-origin', ...opts}); } catch { throw new Error("Can't reach the Sleeve server. Is it still running?"); }
   const j = await r.json().catch(() => ({error: 'Unexpected response from the server'}));
-  if (!r.ok) throw new Error(j.error || 'Something went wrong');
+  if (r.status === 401 && ME?.user && !path.startsWith('auth/')) { ME.user = null; location.hash = 'signin/expired'; }
+  if (!r.ok) throw Object.assign(new Error(j.error || 'Something went wrong'), {status:r.status, body:j});
   return j;
 }
 const memo = {};
@@ -34,8 +37,8 @@ const blank = () => ({v:3, name:'', bio:'', log:{}, tr:{}, meta:{}, artists:{}, 
 let S = blank(), saveTimer, undoSnap = null, toastTimer, flt = 'All', lastHash = null, navTok = 0;
 function persist() {
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => fetch('/api/state', {method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify(S)})
-    .then(r => { if (!r.ok) throw 0; }).catch(() => toast("Couldn't save. Is the Sleeve server still running?", false)), 250);
+  if (!ME?.user) return;
+  saveTimer = setTimeout(() => api('state', S, 'PUT').catch(e => toast(e.status === 401 ? 'You were signed out. Sign in again to keep saving.' : "Couldn't save: " + e.message, false)), 250);
 }
 function toast(msg, undo = true) {
   $('tmsg').textContent = msg; $('undo').hidden = !undo; $('toast').classList.add('on');
@@ -305,6 +308,7 @@ function vFollowing() {
 }
 
 function vProfile() {
+  const account = vAccount();
   const arts = Object.keys(S.artists).filter(aid => done(aid)).sort((a, b) => pct(b) - pct(a) || done(b) - done(a));
   const logged = Object.values(S.log).filter(e => e.l).length;
   const revs = Object.entries(S.log).filter(([id, e]) => e.t && S.meta[id]).sort((a, b) => logKey(b[1]).localeCompare(logKey(a[1])));
@@ -355,7 +359,141 @@ function vProfile() {
   <section class="band rule"><div class="wrap">
     <h2>Reviews</h2>
     ${revs.length ? `<div class="revs">${revs.map(([id, e]) => { const m = S.meta[id]; return `<div class="rev"><a href="#release/${id}" aria-label="${esc(m.t)}">${cover(id, m.t)}</a><div><a href="#release/${id}">${esc(m.t)}</a> <span class="mute">${esc(m.an)}</span><div>${mini(e.r)}</div><p>${esc(e.t)}</p></div></div>`; }).join('')}</div>` : '<div class="empty" style="margin-top:16px">No reviews yet.</div>'}
+  </div></section>
+  ${account}`;
+}
+
+
+/* ================= accounts ================= */
+const AUTH_VIEWS = ['signin', 'signup', 'forgot', 'reset', 'verify', 'check'];
+const GOOGLE_G = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#EA4335" d="M12 10.2v3.9h5.5c-.2 1.3-1.6 3.9-5.5 3.9-3.3 0-6-2.7-6-6.1s2.7-6.1 6-6.1c1.9 0 3.1.8 3.8 1.5l2.6-2.5C16.8 3.3 14.6 2.3 12 2.3 6.7 2.3 2.4 6.6 2.4 12s4.3 9.7 9.6 9.7c5.5 0 9.2-3.9 9.2-9.4 0-.6-.1-1.1-.2-1.6H12z"/></svg>';
+const NOTES = {
+  expired: 'You were signed out. Sign in again to carry on.',
+  out: 'You\'re signed out.',
+  deleted: 'Your account and everything in it has been deleted.',
+  'google-off': 'Google sign-in isn\'t set up on this server yet.',
+  'google-cancelled': 'Google sign-in was cancelled.',
+  'google-error': 'Google sign-in didn\'t work. Please try again, or use your email.',
+};
+let pendingEmail = '';
+
+const field = (id, label, type, ac, extra = '') => `<label class="l" for="${id}">${label}</label><input id="${id}" name="${id}" type="${type}" autocomplete="${ac}" required ${extra}>`;
+const googleBtn = () => ME?.google ? `<a class="btn gbtn" href="/auth/google/start">${GOOGLE_G} Continue with Google</a><div class="or"><span>or</span></div>` : '';
+const authShell = (title, lede, body) => `<section class="band auth"><div class="wrap"><div class="authbox">
+  <a class="logo" href="#signin" aria-label="Sleeve"><i></i>Sleeve</a>
+  <h1>${title}</h1>${lede ? `<p class="lede">${lede}</p>` : ''}
+  <p class="aerr" id="aerr" role="alert" hidden></p>${body}</div></div></section>`;
+const mailNote = () => ME?.mail ? '' : '<p class="hint">Email sending isn\'t set up on this computer yet, so the link appears in the Terminal window running Sleeve (it\'s also saved in <code>data/outbox</code>).</p>';
+
+function vAuth(v, a) {
+  if (v === 'signup') return authShell('Create your account', 'Log what you listen to and work through every discography.', `${googleBtn()}
+    <form data-auth="signup" novalidate>${field('em', 'Email', 'email', 'email', 'inputmode="email" maxlength="254"')}
+    ${field('pw', 'Password', 'password', 'new-password', 'minlength="10" maxlength="256" aria-describedby="pwh"')}
+    <p class="hint" id="pwh">At least 10 characters. A few random words works well.</p>
+    <button class="btn dark wide" type="submit">Create account</button></form>
+    <p class="alt">Already have an account? <a href="#signin">Sign in</a></p>`);
+  if (v === 'check') return authShell('Check your email', `We've sent a confirmation link to <b>${esc(pendingEmail || 'your email')}</b>. It works once and expires in 24 hours.`, `${mailNote()}
+    <button class="btn wide" data-act="resend" type="button" ${pendingEmail ? '' : 'disabled'}>Send the link again</button>
+    <p class="alt"><a href="#signin">Back to sign in</a></p>`);
+  if (v === 'forgot') return authShell('Reset your password', 'Enter your email and we\'ll send you a link to choose a new password.', `
+    <form data-auth="forgot" novalidate>${field('em', 'Email', 'email', 'email', 'inputmode="email" maxlength="254"')}
+    <button class="btn dark wide" type="submit">Send reset link</button></form>
+    <p class="alt"><a href="#signin">Back to sign in</a></p>`);
+  if (v === 'reset') return authShell('Choose a new password', 'This signs you out on every other device.', `
+    <form data-auth="reset" data-token="${esc(a || '')}" novalidate>${field('pw', 'New password', 'password', 'new-password', 'minlength="10" maxlength="256" aria-describedby="pwh"')}
+    <p class="hint" id="pwh">At least 10 characters.</p>${field('pw2', 'Type it again', 'password', 'new-password', 'maxlength="256"')}
+    <button class="btn dark wide" type="submit">Save password and sign in</button></form>`);
+  if (v === 'verify') { verifyLink(a); return authShell('Confirming your email…', '', '<div class="loading"><i></i>One moment</div>'); }
+  const note = NOTES[a];
+  return authShell('Sign in', note ? esc(note) : 'Welcome back.', `${googleBtn()}
+    <form data-auth="signin" novalidate>${field('em', 'Email', 'email', 'username', 'inputmode="email" maxlength="254"')}
+    ${field('pw', 'Password', 'password', 'current-password', 'maxlength="256"')}
+    <p class="alt left"><a href="#forgot">Forgot your password?</a></p>
+    <button class="btn dark wide" type="submit">Sign in</button></form>
+    <p class="alt">New to Sleeve? <a href="#signup">Create an account</a></p>`);
+}
+function focusAuth() { const f = document.querySelector('.authbox input'); if (f && matchMedia('(pointer:fine)').matches) f.focus(); }
+function authError(msg) { const el = $('aerr'); if (el) { el.textContent = msg; el.hidden = !msg; } }
+
+async function signedIn(msg) {
+  history.replaceState(null, '', '#home');  // drop any one-time link from the address bar and history
+  lastHash = null;
+  await boot();
+  if (msg) toast(msg, false);
+}
+async function verifyLink(token) {
+  history.replaceState(null, '', '#verify');  // keep the token out of history
+  try { await api('auth/verify', {token}); await signedIn('Email confirmed. Welcome to Sleeve.'); }
+  catch (e) { $('app').innerHTML = authShell('That link didn\'t work', esc(e.message), '<p class="alt"><a class="btn dark wide" href="#signin">Go to sign in</a></p>'); }
+}
+
+document.addEventListener('submit', async e => {
+  const f = e.target.closest('form[data-auth]');
+  if (!f) return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  const kind = f.dataset.auth, val = id => f.querySelector('#' + id)?.value || '';
+  const btn = f.querySelector('button[type=submit]');
+  authError('');
+  if (['signin', 'signup', 'forgot'].includes(kind) && !/^\S+@\S+\.\S+$/.test(val('em').trim())) return authError('Enter a valid email address.');
+  if (kind === 'signup' && val('pw').length < 10) return authError('Use at least 10 characters for your password.');
+  if (kind === 'reset' && val('pw') !== val('pw2')) return authError('The two passwords don\'t match.');
+  btn.disabled = true;
+  try {
+    if (kind === 'signin') { await api('auth/login', {email:val('em'), password:val('pw')}); await signedIn(); }
+    else if (kind === 'signup') { pendingEmail = val('em').trim(); await api('auth/signup', {email:pendingEmail, password:val('pw')}); location.hash = 'check'; }
+    else if (kind === 'forgot') { await api('auth/forgot', {email:val('em')}); $('app').innerHTML = authShell('Check your email', `If there's a Sleeve account for <b>${esc(val('em'))}</b>, we've sent it a reset link. It works once and expires in 1 hour.`, mailNote() + '<p class="alt"><a href="#signin">Back to sign in</a></p>'); }
+    else if (kind === 'reset') { await api('auth/reset', {token:f.dataset.token, password:val('pw')}); await signedIn('Password changed. You\'re signed in.'); }
+  } catch (err) {
+    if (err.body?.unverified) { pendingEmail = val('em').trim(); location.hash = 'check'; return; }
+    authError(err.message);
+    if (kind === 'signin') { const p = f.querySelector('#pw'); p.value = ''; p.focus(); }
+  } finally { if (btn.isConnected) btn.disabled = false; }
+}, true);
+
+/* account settings on the profile page */
+function vAccount() {
+  const u = ME.user;
+  return `<section class="band rule"><div class="wrap account">
+    <h2>Account</h2>
+    <p>Signed in as <b>${esc(u.email)}</b>${u.google ? ' · linked to Google' : ''}</p>
+    <div class="actions"><button class="btn" data-act="signout">Sign out</button><button class="btn" data-act="signout-all">Sign out everywhere</button></div>
+    <details><summary>${u.password ? 'Change password' : 'Add a password'}</summary>
+      <form data-acct="password" novalidate>${u.password ? field('cur', 'Current password', 'password', 'current-password', 'maxlength="256"') : ''}
+      ${field('npw', 'New password', 'password', 'new-password', 'minlength="10" maxlength="256"')}
+      <p class="hint">At least 10 characters. Other devices will be signed out.</p>
+      <button class="btn dark" type="submit">Save password</button><p class="aerr" role="alert" hidden></p></form></details>
+    <details><summary>Delete account</summary>
+      <form data-acct="delete" novalidate><p>This permanently deletes your account, logs, reviews and lists. It can't be undone.</p>
+      ${u.password ? field('dpw', 'Enter your password to confirm', 'password', 'current-password', 'maxlength="256"') : field('dem', 'Type your email to confirm', 'email', 'off', 'maxlength="254"')}
+      <button class="btn danger" type="submit">Delete my account</button><p class="aerr" role="alert" hidden></p></form></details>
   </div></section>`;
+}
+document.addEventListener('submit', async e => {
+  const f = e.target.closest('form[data-acct]');
+  if (!f) return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  const val = id => f.querySelector('#' + id)?.value || '', err = f.querySelector('.aerr'), btn = f.querySelector('button[type=submit]');
+  err.hidden = true; btn.disabled = true;
+  try {
+    if (f.dataset.acct === 'password') {
+      await api('auth/password', {current:val('cur'), password:val('npw')});
+      ME = await api('me'); f.reset(); f.closest('details').open = false; toast('Password saved. Other devices have been signed out.', false);
+    } else {
+      await api('auth/delete', {password:val('dpw'), email:val('dem')});
+      ME = await api('me'); S = blank(); location.hash = 'signin/deleted';
+    }
+  } catch (x) { err.textContent = x.message; err.hidden = false; }
+  finally { if (btn.isConnected) btn.disabled = false; }
+}, true);
+async function signOut(all) {
+  try { await api(all ? 'auth/logout-all' : 'auth/logout', {}); } catch {}
+  clearTimeout(saveTimer); ME = await api('me').catch(() => ({user:null})); S = blank();
+  for (const k in memo) delete memo[k];
+  location.hash = 'signin/out';
+}
+async function resend() {
+  await api('auth/resend', {email:pendingEmail}).catch(() => {});
+  toast('If that account still needs confirming, a new link is on its way.', false);
 }
 
 /* ================= router ================= */
@@ -365,6 +503,9 @@ async function render(keep) {
   const navOf = {artist:'home', home:'home', diary:'diary', lists:'lists', list:'lists', following:'following', profile:'profile'};
   document.querySelectorAll('[data-nav]').forEach(x => x.dataset.nav === navOf[v] ? x.setAttribute('aria-current', 'page') : x.removeAttribute('aria-current'));
   if (h !== lastHash && !keep) flt = v === 'artist' && lastHash?.startsWith('artist/' + a) ? flt : 'All';
+  document.body.classList.toggle('signed-out', !ME?.user);
+  if (!ME?.user) { $('app').innerHTML = vAuth(v, a); lastHash = h; scrollTo(0, 0); focusAuth(); return; }
+  if (AUTH_VIEWS.includes(v) && v !== 'verify') { location.replace('#home'); return; }
   let html;
   try {
     if (v === 'artist' && a) html = await vArtist(a, tok);
@@ -408,6 +549,9 @@ document.addEventListener('click', e => {
   const b = e.target.closest('[data-act]'); if (!b || b.disabled) return;
   const {act, id} = b.dataset, i = +b.dataset.i, title = () => info(id)?.t || 'release';
   if (act === 'retry') render(true);
+  if (act === 'signout') return signOut(false);
+  if (act === 'signout-all') return signOut(true);
+  if (act === 'resend') return resend();
   if (act === 'flt') { flt = b.dataset.v; render(true); }
   if (act === 'log') { const on = !isOn(id); commit(on ? `Logged ${title()}` : `Removed ${title()} from your log`, () => setLogged(id, on)); }
   if (act === 'track') { let m = ''; commit(null, () => { m = toggleTrack(id, b.dataset.rid); }); if (m) toast(m); }
@@ -512,7 +656,16 @@ document.querySelector('.logo').addEventListener('click', e => { const l = e.cur
 new MutationObserver(() => { for (const c of document.querySelectorAll('.stack td:not([data-l])')) { let i = 0, p = c; while ((p = p.previousElementSibling)) i += p.colSpan; c.dataset.l = c.closest('table').rows[0].cells[i]?.textContent || ''; } }).observe(document, {childList:true, subtree:true});
 
 /* ================= boot ================= */
-fetch('/api/state').then(r => r.json()).then(d => { if (d && d.v === 3) S = {...blank(), ...d}; })
-  .catch(() => toast("Couldn't load your saved data. Is the Sleeve server running?", false))
-  .finally(() => render(false));
+async function boot() {
+  try { ME = await api('me'); } catch (e) { $('app').innerHTML = errorView(e.message); return; }
+  S = blank();
+  if (ME.user) {
+    try { const d = await api('state'); if (d && d.v === 3) S = {...blank(), ...d}; }
+    catch (e) { toast("Couldn't load your saved data: " + e.message, false); }
+  }
+  const [v] = (location.hash.slice(1) || 'home').split('/');
+  if (v === 'verify' || v === 'reset') return render(false);  // these use their link first
+  render(false);
+}
+boot();
 }

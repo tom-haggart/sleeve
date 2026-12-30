@@ -11,7 +11,55 @@ Needs Python 3.9 or newer, nothing else to install.
 python3 server.py
 ```
 
-Then open http://127.0.0.1:8000. Stop it with Ctrl+C.
+Then open http://localhost:8000 and create an account. Stop it with Ctrl+C.
+
+Until email is set up, the confirmation link is printed in the Terminal (and saved in
+`data/outbox`). Open it to confirm your email and sign in. The first account created also
+gets any logs saved before accounts existed.
+
+## Accounts and security
+
+- Sign up with email and password, confirm your email from a one-time link, then sign in.
+  Forgotten passwords are reset by email. You can change your password, sign out everywhere
+  or delete your account from your profile.
+- **Passwords** are hashed with PBKDF2-SHA256 (600,000 iterations, random salt per password)
+  and never stored or logged. Session tokens and email links are stored only as SHA-256
+  hashes. Email links work once and expire (24 hours to confirm, 1 hour to reset).
+- **Sessions** are HttpOnly, SameSite cookies that page scripts can't read. Every change needs
+  a per-session CSRF token and must come from Sleeve's own address as JSON.
+- **Brute force and probing**: sign-in is limited to 8 tries per account and 30 per address
+  every 15 minutes, emails to 4 per address per hour. Sign-up, sign-in and reset give the
+  same answer whether or not an account exists, and take the same time.
+- **Headers**: a strict Content-Security-Policy (no inline or third-party scripts), no
+  framing, no MIME sniffing. Requests for any other host name are refused.
+- Accounts live in `data/sleeve.sqlite`, readable only by your Mac user.
+
+### Turn on real emails
+
+1. Copy `.env.example` to `.env` (it's never committed).
+2. With Gmail: turn on 2-Step Verification, then create an app password at
+   https://myaccount.google.com/apppasswords.
+3. In `.env`, uncomment the `SMTP_` lines and fill in your address and the app password.
+   Restart the server; it prints `email: sending via smtp.gmail.com`.
+
+Any SMTP provider works (Resend, Brevo, Mailgun); a dedicated one delivers better once
+other people use it.
+
+### Turn on Sign in with Google
+
+1. At https://console.cloud.google.com create a project, then **APIs & Services → OAuth
+   consent screen** (External, add yourself as a test user).
+2. **Credentials → Create credentials → OAuth client ID → Web application**, with the
+   authorised redirect URI `http://localhost:8000/auth/google/callback`.
+3. Put the client ID and secret in `.env` as `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`,
+   keep `SLEEVE_URL=http://localhost:8000`, restart, and open http://localhost:8000.
+
+### Before putting it on the internet
+
+The server only listens on your own computer. To host it for others: serve it over HTTPS
+and set `SLEEVE_URL=https://your-domain` (cookies then become Secure and HSTS is sent),
+change the Google redirect URI to match, and if it sits behind a proxy, rate limits need
+the visitor's real IP address passed through.
 
 ## What works
 
@@ -28,7 +76,7 @@ Then open http://127.0.0.1:8000. Stop it with Ctrl+C.
 - **Profile** with Rotation (three top artists above three top songs, picked by hand for now),
   discography progress, favourites and reviews.
 
-Your data is saved to `data/state.json`; Deezer responses are cached in
+Each account's data is saved in `data/sleeve.sqlite`; Deezer responses are cached in
 `data/deezer-cache.sqlite`. To keep test data apart from your own, start a second copy with
 `SLEEVE_DATA=/some/other/folder PORT=8001 python3 server.py`.
 
@@ -51,7 +99,7 @@ logs every Deezer call with its time, and API responses carry a `Server-Timing` 
 
 ## Not built yet
 
-- Accounts, following people and verified artists (the Following page explains what's planned).
+- Following people and verified artists (the Following page explains what's planned).
 - Syncing Rotation from Spotify's top artists and songs.
 - Song previews.
 
@@ -59,8 +107,10 @@ logs every Deezer call with its time, and API responses carry a `Server-Timing` 
 
 | File | What it does |
 | --- | --- |
-| `server.py` | Serves the app and the JSON API, saves your data. Standard library only. |
+| `server.py` | Serves the app, the JSON API and sign-in, with the request-level security checks. Standard library only. |
+| `auth.py` | Accounts: password hashing, sessions, one-time email links, rate limits, sending email. |
+| `google_oauth.py` | Sign in with Google (OpenID Connect with state, nonce and PKCE). |
 | `deezer.py` | Deezer client: gentle rate limiting, SQLite cache, and functions that filter and shape responses. |
 | `static/` | The app: `index.html`, `app.css`, `app.js` (plain JavaScript, no build step). |
-| `tests/` | Shaping, caching and HTTP API tests against a fake Deezer: `python3 -m unittest discover -s tests -t .` |
+| `tests/` | Shaping, caching, accounts, security and HTTP API tests: `python3 -m unittest discover -s tests -t .` |
 | `prototype/` | The original single-file design prototype. |
