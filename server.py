@@ -26,7 +26,7 @@ from deezer import ApiError, Deezer
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 STATIC = os.path.join(ROOT, "static")
-DATA = os.path.join(ROOT, "data")
+DATA = os.environ.get("SLEEVE_DATA") or os.path.join(ROOT, "data")  # override to keep test data separate
 STATE = os.path.join(DATA, "state.json")
 ID = re.compile(r"^[0-9]{1,15}$")
 MAX_STATE = 5 * 1024 * 1024
