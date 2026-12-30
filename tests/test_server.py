@@ -41,6 +41,14 @@ class Inbox(auth.Mailer):
         return None
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None  # let tests see the 302 itself
+
+
+OPENER = urllib.request.build_opener(NoRedirect)
+
+
 class Client:
     """A browser stand-in: keeps cookies and the CSRF token, sends the right headers."""
 
@@ -57,7 +65,7 @@ class Client:
         data = json.dumps(body).encode() if body is not None else None
         r = urllib.request.Request(self.base + path, data=data, method=method, headers=h)
         try:
-            resp = urllib.request.urlopen(r)
+            resp = OPENER.open(r)
         except urllib.error.HTTPError as e:
             resp = e
         for c in resp.headers.get_all("Set-Cookie") or []:
@@ -79,7 +87,7 @@ class Client:
         return body
 
 
-class ServerTests(unittest.TestCase):
+class ServerBase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
@@ -110,6 +118,8 @@ class ServerTests(unittest.TestCase):
         c.me()
         return c
 
+
+class ServerTests(ServerBase):
     # ---------- sign-up and verification ----------
     def test_signup_sends_a_verification_link_and_stores_only_a_hash(self):
         c = Client(self.base)
@@ -308,6 +318,60 @@ class ServerTests(unittest.TestCase):
             for p in (server.LEGACY_STATE, server.LEGACY_STATE.replace(".json", ".imported.json")):
                 if os.path.exists(p):
                     os.remove(p)
+
+
+class LastfmServerTests(ServerBase):
+    """Connecting Last.fm through the real server, with Last.fm itself faked."""
+
+    def setUp(self):
+        super().setUp()
+        import lastfm
+        from tests.test_lastfm import ENV, FakeLastfm
+        server.lastfm = lastfm.Lastfm(self.base, env=ENV, fetch=FakeLastfm())
+        server.enrich = lambda kind, item: item
+
+    def connect(self, c):
+        code, h, _ = c.req("/auth/lastfm/start")
+        state = c.cookies["sleeve_lastfm"]
+        self.assertIn("last.fm/api/auth", h["Location"])
+        return c.req(f"/auth/lastfm/callback?state={state}&token=t")
+
+    def test_rotation_before_and_after_connecting(self):
+        c = self.signed_in()
+        self.assertEqual(c.req("/api/rotation")[2], {"connected": False, "enabled": True})
+        code, h, _ = self.connect(c)
+        self.assertEqual((code, h["Location"]), (302, "/#profile/lastfm-connected"))
+        self.assertEqual(c.me()["user"]["lastfm"], "tomlistens")
+        rot = c.req("/api/rotation")[2]
+        self.assertTrue(rot["connected"])
+        self.assertEqual(len(rot["artists"]), 3)
+        self.assertEqual(len(rot["songs"]), 3)
+
+    def test_callback_without_matching_state_is_refused(self):
+        c = self.signed_in()
+        c.req("/auth/lastfm/start")
+        code, h, _ = c.req("/auth/lastfm/callback?state=forged&token=t")
+        self.assertEqual(h["Location"], "/#profile/lastfm-error")
+        self.assertIsNone(c.me()["user"]["lastfm"])
+
+    def test_connecting_needs_to_be_signed_in(self):
+        self.assertEqual(Client(self.base).req("/auth/lastfm/start")[1]["Location"], "/#signin")
+        self.assertEqual(Client(self.base).req("/api/rotation")[0], 401)
+
+    def test_disconnect_needs_csrf_and_works(self):
+        c = self.signed_in()
+        self.connect(c)
+        c.me()
+        self.assertEqual(c.req("/api/lastfm/disconnect", "POST", {}, csrf=False)[0], 403)
+        self.assertEqual(c.req("/api/lastfm/disconnect", "POST", {})[0], 200)
+        self.assertIsNone(c.me()["user"]["lastfm"])
+
+    def test_deleting_an_account_removes_the_lastfm_link(self):
+        c = self.signed_in()
+        self.connect(c)
+        c.me()
+        c.req("/api/auth/delete", "POST", {"password": PASSWORD})
+        self.assertEqual(server.accounts.q("select count(*) n from lastfm", one=True)["n"], 0)
 
 
 class GoogleTests(unittest.TestCase):

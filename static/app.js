@@ -315,8 +315,12 @@ function vFollowing() {
   </div></section>`;
 }
 
-function vProfile() {
+async function vProfile(note) {
   const account = vAccount();
+  if (NOTE_PROFILE[note]) { history.replaceState(history.state, '', '#profile'); lastHash = 'profile'; setTimeout(() => toast(NOTE_PROFILE[note], false)); }
+  let rot = null, rotErr = '';
+  if (ME.user.lastfm) { try { rot = await getRotation(); } catch (e) { rotErr = e.message; } }
+  const rotation = vRotation(rot, rotErr);
   const arts = Object.keys(S.artists).filter(aid => done(aid)).sort((a, b) => pct(b) - pct(a) || done(b) - done(a));
   const logged = Object.values(S.log).filter(e => e.l).length;
   const revs = Object.entries(S.log).filter(([id, e]) => e.t && S.meta[id]).sort((a, b) => logKey(b[1]).localeCompare(logKey(a[1])));
@@ -334,8 +338,9 @@ function vProfile() {
       <div><b>${S.fav.a.length + S.fav.r.length + S.fav.s.length}</b><span>favourites</span></div>
     </div>
   </div></section>
-  <section class="band rule"><div class="wrap">
-    <div class="head2"><h2>Rotation</h2><span class="src">Picked by hand · Spotify sync coming later</span></div>
+  <section class="band rule"><div class="wrap" id="rotation">
+    ${rotation}
+    ${rot?.connected ? '' : `<details class="manual"${S.rot.a.length || S.rot.s.length ? ' open' : ''}><summary>Or pick your own for now</summary>
     <h3 class="rh">Top artists</h3>
     <div class="rots">${[0,1,2].map(i => { const aid = S.rot.a[i], a = S.artists[aid]; return a
       ? `<a class="rot" href="#artist/${aid}">${a.pic ? `<img class="rart${LOADED.has(a.pic) ? ' ld' : ''}" src="${esc(a.pic)}" alt="">` : initial(a.name, 'rart')}<b>${esc(a.name)}</b><small>${esc(a.genre || '')}</small></a>`
@@ -349,6 +354,7 @@ function vProfile() {
       <div class="inline" style="margin-top:8px">${[0,1,2].map(i => sel('rots' + i, S.rot.s[i] || '', S.fav.s.filter(rid => S.songs[rid]).map(rid => [rid, `${S.songs[rid].t} — ${S.songs[rid].an}`]))).join('')}</div>
       <p class="hint">Artists come from ones you've visited. Songs come from your favourites: heart a track on any album page to add it here.</p>
     </details>
+</details>`}
   </div></section>
   <section class="band rule"><div class="wrap">
     <h2>Discography progress</h2>
@@ -457,12 +463,50 @@ document.addEventListener('submit', async e => {
   } finally { if (btn.isConnected) btn.disabled = false; }
 }, true);
 
+/* ================= Rotation, from Last.fm ================= */
+const NOTE_PROFILE = {
+  'lastfm-connected': 'Last.fm connected. Your Rotation now shows your last 7 days.',
+  'lastfm-error': 'Connecting Last.fm didn\'t work. Please try again.',
+  'lastfm-off': 'Last.fm isn\'t set up on this server yet.',
+};
+const getRotation = (refresh = false) => { if (refresh) delete memo.rot; return cached('rot', () => api('rotation' + (refresh ? '?refresh=1' : ''))); };
+const plays = n => n ? `${n} play${n === 1 ? '' : 's'} this week` : '';
+const LASTFM_MARK = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="#d51007"/><path fill="#fff" d="M10.6 15.6l-.5-1.4s-.8.9-2.1.9c-1.1 0-1.9-1-1.9-2.6 0-2 1-2.8 2-2.8 1.5 0 1.9.9 2.3 2.1l.5 1.6c.5 1.5 1.4 2.7 4.1 2.7 1.9 0 3.2-.6 3.2-2.1 0-1.2-.7-1.8-2-2.1l-1-.2c-.7-.2-.9-.4-.9-.9 0-.5.4-.9 1.1-.9.8 0 1.2.3 1.3 1l1.5-.2c-.1-1.4-1.1-2-2.7-2-1.4 0-2.8.5-2.8 2.2 0 1 .5 1.7 1.8 2l1 .2c.8.2 1.1.5 1.1 1 0 .6-.6.9-1.7.9-1.7 0-2.4-.9-2.8-2.1l-.5-1.6c-.7-2.1-1.8-2.8-3.9-2.8-2.4 0-3.6 1.5-3.6 4 0 2.4 1.2 3.7 3.5 3.7 1.8 0 2.7-.9 2.7-.9z"/></svg>';
+
+function vRotation(rot, err) {
+  if (rot?.connected) {
+    seen(rot.songs.filter(x => x.rg), 'song');
+    const when = new Date(rot.at * 1000).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'});
+    const empty = !rot.artists.length && !rot.songs.length;
+    return `<div class="head2"><h2>Rotation</h2><span class="src">${LASTFM_MARK} Your last 7 days · <a href="https://www.last.fm/user/${encodeURIComponent(rot.user)}" target="_blank" rel="noopener noreferrer">${esc(rot.user)}</a> · updated ${when} <button class="linkbtn" data-act="rotrefresh" type="button">Refresh</button></span></div>
+    ${empty ? `<div class="empty">Nothing played in the last 7 days yet. Listen to something on Spotify (with scrobbling turned on in Last.fm) and it'll show up here.</div>` : `
+    <h3 class="rh">Top artists</h3>
+    <div class="rots">${[0,1,2].map(i => { const a = rot.artists[i]; if (!a) return '<div class="rot"><div class="rph">—</div></div>';
+      const inner = `${a.pic ? `<img class="rart${LOADED.has(a.pic) ? ' ld' : ''}" src="${esc(a.pic)}" alt="">` : initial(a.name, 'rart')}<b>${esc(a.name)}</b><small>${plays(a.plays)}</small>`;
+      return a.id ? `<a class="rot" href="#artist/${esc(a.id)}">${inner}</a>` : `<div class="rot">${inner}</div>`; }).join('')}</div>
+    <h3 class="rh">Top songs</h3>
+    <ol class="rsongs">${[0,1,2].map(i => { const t = rot.songs[i]; if (!t) return '<li class="ph">—</li>';
+      const inner = `${t.rg ? cover(t.rg, t.rgt) : placeholder(t.t)}<span><b>${esc(t.t)}</b><small>${esc(t.an)}${t.plays ? ' · ' + plays(t.plays) : ''}</small></span>`;
+      return `<li>${t.rg ? `<a href="#release/${esc(t.rg)}">${inner}</a>` : `<div class="srow">${inner}</div>`}</li>`; }).join('')}</ol>`}`;
+  }
+  if (err) return `<div class="head2"><h2>Rotation</h2></div><div class="err">${esc(err)} <button class="btn" data-act="rotrefresh">Try again</button></div>`;
+  return `<div class="head2"><h2>Rotation</h2></div>
+    <div class="connect">
+      <div class="cmark">${LASTFM_MARK}</div>
+      <div><h3>Let your listening fill your Rotation</h3>
+      <p>Connect Last.fm and your Rotation updates itself with your top artists and songs from the last 7 days. Works with Spotify, Apple Music, YouTube Music and more.</p>
+      ${ME.lastfm ? `<a class="btn dark" href="/auth/lastfm/start">Connect Last.fm</a>` : `<button class="btn dark" disabled>Connect Last.fm</button>`}
+      <p class="hint">${ME.lastfm ? 'New to Last.fm? You can create a free account on the next page. Then, on Last.fm, go to Settings → Applications and connect Spotify so your plays are counted.' : 'Last.fm isn\'t set up on this server yet: add a Last.fm API key to <code>.env</code> (see the README).'}</p></div>
+    </div>`;
+}
+
 /* account settings on the profile page */
 function vAccount() {
   const u = ME.user;
   return `<section class="band rule"><div class="wrap account">
     <h2>Account</h2>
     <p>Signed in as <b>${esc(u.email)}</b>${u.google ? ' · linked to Google' : ''}</p>
+    ${u.lastfm ? `<p>Last.fm: connected as <b>${esc(u.lastfm)}</b> <button class="linkbtn" data-act="lastfm-off" type="button">Disconnect</button></p>` : ''}
     <div class="actions"><button class="btn" data-act="signout">Sign out</button><button class="btn" data-act="signout-all">Sign out everywhere</button></div>
     <details><summary>${u.password ? 'Change password' : 'Add a password'}</summary>
       <form data-acct="password" novalidate>${u.password ? field('cur', 'Current password', 'password', 'current-password', 'maxlength="256"') : ''}
@@ -522,7 +566,7 @@ async function render(keep) {
     else if (v === 'lists') html = vLists();
     else if (v === 'list' && S.lists.find(l => l.id === a)) html = vList(S.lists.find(l => l.id === a));
     else if (v === 'following') html = vFollowing();
-    else if (v === 'profile') html = vProfile();
+    else if (v === 'profile') html = await vProfile(a);
     else html = vHome();
   } catch (e) { html = errorView(e.message); }
   if (tok !== navTok) return;  // the user moved on while we were loading
@@ -558,6 +602,8 @@ document.addEventListener('click', e => {
   if (act === 'retry') render(true);
   if (act === 'back') { if (inAppHistory > 0) history.back(); else location.hash = b.dataset.fb || 'home'; return; }
   if (act === 'signout') return signOut(false);
+  if (act === 'rotrefresh') { getRotation(true).catch(() => {}).finally(() => render(true)); return; }
+  if (act === 'lastfm-off') { api('lastfm/disconnect', {}).then(async () => { ME = await api('me'); delete memo.rot; render(true); toast('Last.fm disconnected.', false); }).catch(e => toast(e.message, false)); return; }
   if (act === 'signout-all') return signOut(true);
   if (act === 'resend') return resend();
   if (act === 'flt') { flt = b.dataset.v; render(true); }

@@ -55,6 +55,22 @@ other people use it.
 3. Put the client ID and secret in `.env` as `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`,
    keep `SLEEVE_URL=http://localhost:8000`, restart, and open http://localhost:8000.
 
+### Turn on Rotation from Last.fm
+
+Rotation shows your top 3 artists and top 3 songs from the last 7 days, using Last.fm (free,
+no user limit, and it works with Spotify, Apple Music and others).
+
+1. Sign in at https://www.last.fm (or create a free account), then go to
+   https://www.last.fm/api/account/create.
+2. Fill in an application name (`Sleeve`) and description; leave the callback URL empty.
+3. Copy the **API key** and **Shared secret** into `.env` as `LASTFM_API_KEY` and
+   `LASTFM_SHARED_SECRET`, and restart.
+4. In Sleeve, open your profile and click **Connect Last.fm**. To have Spotify plays counted,
+   on Last.fm go to Settings → Applications and connect Spotify.
+
+Sleeve never sees your Last.fm password; it gets a session key after you approve it on
+Last.fm, checked against a one-time `state` so nobody else can link their account to yours.
+
 ### Before putting it on the internet
 
 The server only listens on your own computer. To host it for others: serve it over HTTPS
@@ -74,7 +90,8 @@ the visitor's real IP address passed through.
   ratings shown as a score out of 10, reviews, date listened, add to lists.
 - **Favourites** (artists, releases, songs), **lists** you can copy to share, a **diary**, and a
   home page **trail** of your latest logs.
-- **Profile** with Rotation (three top artists above three top songs, picked by hand for now),
+- **Profile** with Rotation (your top three artists above your top three songs of the last 7 days,
+  from Last.fm, or picked by hand),
   discography progress, favourites and reviews.
 
 Each account's data is saved in `data/sleeve.sqlite`; Deezer responses are cached in
@@ -101,7 +118,6 @@ logs every Deezer call with its time, and API responses carry a `Server-Timing` 
 ## Not built yet
 
 - Following people and verified artists (the Following page explains what's planned).
-- Syncing Rotation from Spotify's top artists and songs.
 - Song previews.
 
 ## How it fits together
@@ -110,6 +126,7 @@ logs every Deezer call with its time, and API responses carry a `Server-Timing` 
 | --- | --- |
 | `server.py` | Serves the app, the JSON API and sign-in, with the request-level security checks. Standard library only. |
 | `auth.py` | Accounts: password hashing, sessions, one-time email links, rate limits, sending email. |
+| `lastfm.py` | Connects Last.fm and reads your top artists and songs for the last 7 days. |
 | `google_oauth.py` | Sign in with Google (OpenID Connect with state, nonce and PKCE). |
 | `deezer.py` | Deezer client: gentle rate limiting, SQLite cache, and functions that filter and shape responses. |
 | `static/` | The app: `index.html`, `app.css`, `app.js` (plain JavaScript, no build step). |

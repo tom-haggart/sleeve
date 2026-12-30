@@ -51,6 +51,7 @@ from auth import (RESET_HOURS, Accounts, Mailer, RateLimiter, email_html,  # noq
                   normalize_email, password_problem, valid_email, verify_password)
 from deezer import ApiError, Deezer  # noqa: E402
 from google_oauth import Google, GoogleError  # noqa: E402
+from lastfm import Lastfm, LastfmError  # noqa: E402
 
 PORT = int(os.environ.get("PORT", "8000"))
 BASE_URL = (os.environ.get("SLEEVE_URL") or f"http://localhost:{PORT}").rstrip("/")
@@ -63,6 +64,7 @@ MAX_STATE = 2 * 1024 * 1024
 MAX_FORM = 16 * 1024
 SESSION_COOKIE = "sleeve_session"
 OAUTH_COOKIE = "sleeve_oauth"
+LASTFM_COOKIE = "sleeve_lastfm"
 
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
        "font-src https://fonts.gstatic.com; img-src 'self' data: https://*.dzcdn.net; connect-src 'self'; "
@@ -77,6 +79,7 @@ dz = Deezer(os.path.join(DATA, "deezer-cache.sqlite"))
 accounts = Accounts(os.path.join(DATA, "sleeve.sqlite"))
 mailer = Mailer(os.path.join(DATA, "outbox"))
 google = Google(BASE_URL)
+lastfm = Lastfm(BASE_URL)
 HOSTS = allowed_hosts(BASE_URL, PORT)
 
 limits = {
@@ -212,12 +215,16 @@ class Handler(BaseHTTPRequestHandler):
             return self.google_start()
         if parts == ["auth", "google", "callback"]:
             return self.google_callback(urllib.parse.parse_qs(url.query))
+        if parts == ["auth", "lastfm", "start"]:
+            return self.lastfm_start()
+        if parts == ["auth", "lastfm", "callback"]:
+            return self.lastfm_callback(urllib.parse.parse_qs(url.query))
         if parts[:1] != ["api"]:
             return self.serve_static(url.path)
         user, csrf, _ = self.current()
         if parts == ["api", "me"]:
             return self.send_json({"user": public_user(user) if user else None, "csrf": csrf,
-                                   "google": google.enabled, "mail": mailer.configured})
+                                   "google": google.enabled, "mail": mailer.configured, "lastfm": lastfm.enabled})
         if not user:
             return self.fail(401, "Please sign in")
         try:
@@ -235,6 +242,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(dz.genre(parts[2]), cache=True)
             if parts == ["api", "state"]:
                 return self.send_json(accounts.get_state(user["id"]))
+            if parts == ["api", "rotation"]:
+                return self.rotation(user, "refresh=1" in url.query)
             return self.fail(404, "Not found")
         except ApiError:
             return self.fail(404, "Deezer couldn't find that")
@@ -270,6 +279,12 @@ class Handler(BaseHTTPRequestHandler):
             accounts.end_all_sessions(user["id"])
             accounts.end_session(token)
             self.set_cookie(SESSION_COOKIE, "", 0)
+            return self.send_json({"ok": True})
+        if method == "POST" and path == "/api/lastfm/disconnect":
+            link = accounts.get_lastfm(user["id"])
+            if link:
+                lastfm.forget(link["username"])
+            accounts.clear_lastfm(user["id"])
             return self.send_json({"ok": True})
         if method == "POST" and path == "/api/auth/password":
             return self.change_password(user, token, body)
@@ -418,6 +433,42 @@ class Handler(BaseHTTPRequestHandler):
         self.start_session(uid)
         return self.redirect("/#home")
 
+    # ---------- Last.fm ----------
+    def lastfm_start(self):
+        user, _, _ = self.current()
+        if not user:
+            return self.redirect("/#signin")
+        if not lastfm.enabled:
+            return self.redirect("/#profile/lastfm-off")
+        url, state = lastfm.start()
+        self.set_cookie(LASTFM_COOKIE, state, 600, path="/auth/lastfm")
+        return self.redirect(url)
+
+    def lastfm_callback(self, qs):
+        state = self.cookie(LASTFM_COOKIE)
+        self.set_cookie(LASTFM_COOKIE, "", 0, path="/auth/lastfm")
+        user, _, _ = self.current()
+        if not user:
+            return self.redirect("/#signin")
+        try:
+            name, key = lastfm.finish((qs.get("token") or [""])[0], (qs.get("state") or [""])[0], state)
+        except LastfmError as e:
+            sys.stderr.write(f"  Last.fm connection failed: {e}\n")
+            return self.redirect("/#profile/lastfm-error")
+        accounts.set_lastfm(user["id"], name, key)
+        lastfm.forget(name)
+        return self.redirect("/#profile/lastfm-connected")
+
+    def rotation(self, user, refresh):
+        link = accounts.get_lastfm(user["id"])
+        if not link:
+            return self.send_json({"connected": False, "enabled": lastfm.enabled})
+        try:
+            data = lastfm.rotation(link["username"], enrich, force=refresh)
+        except LastfmError as e:
+            return self.fail(503, f"Couldn't get your week from Last.fm: {e}")
+        return self.send_json({"connected": True, **data})
+
     # ---------- files ----------
     def serve_static(self, path):
         rel = "index.html" if path in ("", "/") else urllib.parse.unquote(path).lstrip("/")
@@ -435,9 +486,29 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
+def enrich(kind, item):
+    """Match a Last.fm artist or song to Deezer, for a photo, cover and a page to link to."""
+    try:
+        if kind == "artist":
+            hits = dz.search(item["name"], "artist")
+            hit = next((h for h in hits if h["name"].lower() == item["name"].lower()), hits[0] if hits else None)
+            if hit:
+                item.update(id=hit["id"], pic=(hit.get("pic") or "").replace("/56x56-", "/500x500-"))
+        else:
+            hits = dz.search(f'{item["an"]} {item["t"]}', "song")
+            hit = next((h for h in hits if h["an"].lower() == item["an"].lower()), hits[0] if hits else None)
+            if hit:
+                item.update(rid=hit["rid"], rg=hit["rg"], rgt=hit["rgt"], c=hit.get("c"), aid=hit.get("aid"))
+    except Exception:
+        pass  # still show the name and play count without a picture
+    return item
+
+
 def public_user(user):
+    link = accounts.get_lastfm(user["id"])
     return {"email": user["email"], "verified": bool(user["verified"]),
-            "google": bool(user["google_sub"]), "password": bool(user["pw_hash"])}
+            "google": bool(user["google_sub"]), "password": bool(user["pw_hash"]),
+            "lastfm": link["username"] if link else None}
 
 
 def send_verification(email, password=None, pw_hash=None):
@@ -469,4 +540,5 @@ if __name__ == "__main__":
     print(f"Sleeve running at {BASE_URL}  (Ctrl+C to stop)")
     print(f"  email: {'sending via ' + mailer.host if mailer.configured else 'not set up yet: emails are saved to data/outbox and their links printed here'}")
     print(f"  Google sign-in: {'on' if google.enabled else 'off (set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET)'}")
+    print(f"  Last.fm: {'on' if lastfm.enabled else 'off (set LASTFM_API_KEY and LASTFM_SHARED_SECRET)'}")
     ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
