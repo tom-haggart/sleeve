@@ -1,0 +1,477 @@
+'use strict';
+{
+/* ================= helpers ================= */
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; };
+const MON = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+const dparts = s => { const [y,m,d] = (s||'').split('-').map(Number); return {y,m,d}; };
+const fmtD = s => { const d = dparts(s); return d.m ? `${d.d} ${MON[d.m-1]} ${d.y}` : ''; };
+const fmtLen = ms => ms ? `${Math.floor(ms/60000)}:${String(Math.round(ms/1000) % 60).padStart(2,'0')}` : '';
+const hashStr = s => { let h = 0; for (const c of s) h = (h*31 + c.charCodeAt(0)) >>> 0; return h; };
+const GROUPS = ['Albums','EPs','Singles','Other'];
+const groupOf = k => ({Album:'Albums', EP:'EPs', Single:'Singles'})[k] || 'Other';
+const CHECK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12.5l5 5L20 6.5"/></svg>';
+const PLUS = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
+const HEART = on => `<svg viewBox="0 0 24 24" fill="${on?'currentColor':'none'}" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round" aria-hidden="true"><path d="M12 20s-7.5-4.6-9.3-9.2C1.5 7.6 3.6 4.5 6.9 4.5c2 0 3.6 1.1 5.1 3 1.5-1.9 3.1-3 5.1-3 3.3 0 5.4 3.1 4.2 6.3C19.5 15.4 12 20 12 20z"/></svg>`;
+
+/* ================= API (our server, which talks to MusicBrainz) ================= */
+async function api(path) {
+  const r = await fetch('/api/' + path);
+  const j = await r.json().catch(() => ({error: 'Unexpected response from the server'}));
+  if (!r.ok) throw new Error(j.error || 'Something went wrong');
+  return j;
+}
+const memo = {};
+const cached = (key, fn) => memo[key] || (memo[key] = fn().catch(e => { delete memo[key]; throw e; }));
+const getArtist = id => cached('a:' + id, () => api('artist/' + id));
+const getRelease = id => cached('r:' + id, () => api('release/' + id));
+const search = (q, t) => cached(`s:${t}:${q.toLowerCase()}`, () => api(`search?type=${t}&q=${encodeURIComponent(q)}`));
+
+/* ================= state, saved to data/state.json by the server ================= */
+const blank = () => ({v:2, name:'', bio:'', log:{}, tr:{}, meta:{}, artists:{}, songs:{}, fav:{a:[], r:[], s:[]}, rot:{a:[], s:[]}, lists:[], count:'core'});
+let S = blank(), saveTimer, undoSnap = null, toastTimer, flt = 'All', lastHash = null, navTok = 0;
+function persist() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => fetch('/api/state', {method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify(S)})
+    .then(r => { if (!r.ok) throw 0; }).catch(() => toast("Couldn't save. Is the Sleeve server still running?", false)), 250);
+}
+function toast(msg, undo = true) {
+  $('tmsg').textContent = msg; $('undo').hidden = !undo; $('toast').classList.add('on');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => $('toast').classList.remove('on'), 4500);
+}
+function commit(msg, fn) {
+  undoSnap = JSON.stringify(S); fn(); persist(); render(true);
+  if (msg) toast(msg);
+}
+$('undo').addEventListener('click', () => { if (undoSnap) { S = JSON.parse(undoSnap); undoSnap = null; persist(); render(true); } $('toast').classList.remove('on'); });
+
+/* What we know about releases we've seen this session (from artist and release pages). */
+const KNOWN = {};
+const info = id => KNOWN[id] || S.meta[id];
+function remember(id) {
+  const k = KNOWN[id]; if (!k) return;
+  S.meta[id] = {t:k.t, y:k.y, k:k.k, g:k.g || groupOf(k.k), an:k.an, aid:k.aid, n: k.tracks ? k.tracks.length : S.meta[id]?.n};
+}
+function snapArtist(a) {
+  a.releases.forEach(r => { KNOWN[r.id] = {...KNOWN[r.id], ...r, an:a.name, aid:a.id}; if (S.log[r.id] || S.fav.r.includes(r.id)) remember(r.id); });
+  const ids = Object.fromEntries(GROUPS.map(g => [g, a.releases.filter(r => r.g === g).map(r => r.id)]));
+  const prev = S.artists[a.id];
+  S.artists[a.id] = {name:a.name, genre:a.genre, area:a.area, ids};
+  if (JSON.stringify(prev) !== JSON.stringify(S.artists[a.id])) persist();
+}
+
+/* ================= completion ================= */
+const isOn = id => !!S.log[id]?.l;
+const counted = () => S.count === 'all' ? GROUPS : ['Albums','EPs'];
+const idsOf = aid => { const a = S.artists[aid]; return a ? counted().flatMap(g => a.ids[g] || []) : []; };
+const done = aid => idsOf(aid).filter(isOn).length;
+const pct = aid => { const n = idsOf(aid).length; return n ? Math.round(done(aid) / n * 100) : 0; };
+const seg = (aid, big) => `<div class="seg${big?' big':''}">${idsOf(aid).map(id => `<i class="${isOn(id)?'on':''}" title="${esc(info(id)?.t)}"></i>`).join('')}</div>`;
+const logKey = e => (e.d || '') + String(e.at || 0).padStart(14, '0');
+const stamp = id => S.log[id]?.l ? (S.log[id].at || 0) : Date.now();
+const allTracks = id => [...new Set((KNOWN[id]?.tracks || []).map(t => t.rid))];
+const heardOf = id => isOn(id) ? allTracks(id) : (S.tr[id] || []);
+
+function setLogged(id, on) {
+  remember(id);
+  if (on) S.log[id] = {...(S.log[id] || {r:0, t:''}), l:1, at:Date.now(), d:today()};
+  else { if (S.log[id]) S.log[id].l = 0; delete S.tr[id]; if (S.log[id] && !S.log[id].r && !S.log[id].t) delete S.log[id]; }
+}
+function toggleTrack(id, rid) {
+  const all = allTracks(id), set = new Set(heardOf(id));
+  set.has(rid) ? set.delete(rid) : set.add(rid);
+  S.tr[id] = [...set]; remember(id);
+  if (all.length && set.size >= all.length) { S.log[id] = {...(S.log[id] || {r:0, t:''}), l:1, at:stamp(id), d:S.log[id]?.l ? S.log[id].d : today()}; return `Every track heard: ${info(id).t} logged`; }
+  if (isOn(id)) S.log[id].l = 0;
+  return '';
+}
+function rate(id, v) {
+  remember(id);
+  if (!v) { if (S.log[id]) S.log[id].r = 0; return; }
+  S.log[id] = {...(S.log[id] || {t:''}), r:v, l:1, at:stamp(id), d:S.log[id]?.l ? S.log[id].d : today()};
+}
+
+/* ================= little components ================= */
+const PAL = [['#f6d743','#e0457b'],['#cfe3ef','#1d3b57'],['#111111','#ff7a1a'],['#e7efe0','#3d6b35'],['#ffffff','#d0021b'],['#14142b','#e8e8f5'],['#ffd6cc','#8a2f1d'],['#e9d8f0','#5c3a73']];
+function placeholder(id) {
+  const h = hashStr(id || 'x'), [a,b] = PAL[h % PAL.length], p = (h >> 5) % 4; let s = '';
+  if (p === 0) s = `<circle cx="50" cy="50" r="31" fill="${b}"/><circle cx="50" cy="50" r="5" fill="${a}"/>`;
+  if (p === 1) for (let i = 0; i < 10; i += 2) s += `<rect y="${i*10+5}" width="100" height="10" fill="${b}"/>`;
+  if (p === 2) for (let i = 6; i > 0; i--) s += `<circle cx="50" cy="104" r="${i*16}" fill="${i%2?b:a}"/>`;
+  if (p === 3) s = `<rect x="20" y="20" width="60" height="60" fill="none" stroke="${b}" stroke-width="7"/><rect x="38" y="38" width="24" height="24" fill="${b}"/>`;
+  return `<svg class="cv" viewBox="0 0 100 100" aria-hidden="true"><rect width="100" height="100" fill="${a}"/>${s}</svg>`;
+}
+const cover = (id, title, size = 250) => id ? `<img class="cv" src="https://coverartarchive.org/release-group/${id}/front-${size}" alt="${esc(title)} cover" loading="lazy" data-id="${id}">` : placeholder('');
+// No art in the Cover Art Archive: swap in a generated placeholder.
+document.addEventListener('error', e => { const t = e.target; if (t.tagName === 'IMG' && t.classList.contains('cv')) t.outerHTML = placeholder(t.dataset.id); }, true);
+const initial = (name, cls = 'av') => `<span class="${cls}" aria-hidden="true">${esc((name || '?').replace(/^the\s+/i, '')[0] || '?')}</span>`;
+const stars = (r, id) => `<span class="stars" role="slider" tabindex="0" aria-label="Your rating" aria-valuemin="0" aria-valuemax="10" aria-valuenow="${r}" aria-valuetext="${r/2} stars" data-stars="${id}"><span class="bg">★★★★★</span><span class="fg" style="width:${r*10}%">★★★★★</span></span>`;
+const mini = r => r ? `<span class="mini" aria-label="${r/2} stars"><span class="bg">★★★★★</span><span class="fg" style="width:${r*10}%">★★★★★</span></span>` : '';
+const isFav = (k, v) => S.fav[k].includes(v);
+const heart = (k, v, label) => { const on = isFav(k, v); return `<button class="tick heart${on?' on':''}" data-act="fav" data-k="${k}" data-v="${esc(v)}" aria-pressed="${on}" aria-label="${on?'Remove favourite':'Favourite'}: ${esc(label)}">${HEART(on)}</button>`; };
+const loadingView = label => `<div class="wrap loading"><i></i><span>${esc(label)}</span></div>`;
+const errorView = msg => `<div class="wrap"><div class="err"><b>Couldn't load this.</b> ${esc(msg)} <button class="btn" data-act="retry" style="margin-left:8px">Try again</button></div></div>`;
+
+/* Show a loading message if data takes more than a moment (first visits hit MusicBrainz). */
+async function need(p, label, tok) {
+  const t = setTimeout(() => { if (tok === navTok) $('app').innerHTML = loadingView(label); }, 150);
+  try { return await p; } finally { clearTimeout(t); }
+}
+
+/* ================= views ================= */
+function vHome() {
+  const logged = Object.entries(S.log).filter(([id, e]) => e.l && S.meta[id]);
+  const tracks = logged.reduce((n, [id]) => n + (S.meta[id].n || 0), 0) + Object.entries(S.tr).filter(([id]) => !isOn(id)).reduce((n, [, t]) => n + t.length, 0);
+  const reviews = Object.values(S.log).filter(e => e.t).length;
+  const recent = logged.sort((a, b) => logKey(b[1]).localeCompare(logKey(a[1]))).slice(0, 6).map(([id]) => id);
+  const arts = Object.keys(S.artists).filter(aid => done(aid) || S.fav.a.includes(aid)).sort((a, b) => pct(b) - pct(a));
+  return `<section class="band"><div class="wrap hero">
+    <div>
+      <h1>Your listening</h1>
+      <p class="lede">Log the albums, EPs and singles you've heard. Every artist fills up as you work through their catalogue.</p>
+      <div class="stats">
+        <div><b>${logged.length}</b><span>releases logged</span></div>
+        <div><b>${tracks}</b><span>tracks heard</span></div>
+        <div><b>${reviews}</b><span>reviews</span></div>
+        <div><b>${S.lists.length}</b><span>lists</span></div>
+      </div>
+    </div>
+    ${recent.length ? `<div class="mosaic" aria-label="Your most recent logs, newest first">${recent.map((id, i) => { const m = S.meta[id]; return i
+      ? `<a href="#release/${id}">${cover(id, m.t)}<small>${esc(m.t)}</small></a>`
+      : `<a class="latest" href="#release/${id}">${cover(id, m.t, 500)}<span class="cap"><span class="mute">Latest log · ${fmtD(S.log[id].d)}</span><b>${esc(m.t)}</b><span>${esc(m.an)} · ${esc(m.k)} ${mini(S.log[id].r)}</span></span></a>`; }).join('')}</div>`
+    : `<div class="empty"><b>Nothing logged yet.</b> Search for an artist above, open their page and tick what you've heard. Your latest logs will build a trail here.</div>`}
+  </div></section>
+  <section class="band rule"><div class="wrap">
+    <div class="head2"><h2>Discography progress</h2><span class="mute">Each block is one ${S.count === 'all' ? 'release' : 'album or EP'}</span></div>
+    ${arts.length ? `<div class="artists">${arts.map(aid => { const a = S.artists[aid]; return `<a class="acard" href="#artist/${aid}">
+      <div class="row"><div><h3>${esc(a.name)}</h3><span class="mute">${esc(a.genre || a.area || '')}</span></div><span class="pct${pct(aid) === 100 ? ' done' : ''}">${pct(aid)}%</span></div>
+      ${seg(aid)}<p>${done(aid)} of ${idsOf(aid).length} logged</p></a>`; }).join('')}</div>`
+    : '<div class="empty">Artists you start logging show up here with their completion.</div>'}
+  </div></section>`;
+}
+
+async function vSearch(type, q, tok) {
+  const tabs = [['artist','Artists'],['album','Albums & EPs'],['song','Songs']];
+  const head = `<section class="band"><div class="wrap"><span class="mute">Search</span><h1>${esc(q)}</h1>
+    <div class="tabs">${tabs.map(([t, l]) => `<a class="chip${t === type ? ' on' : ''}" href="#search/${t}/${encodeURIComponent(q)}" style="display:inline-flex;align-items:center;text-decoration:none">${l}</a>`).join('')}</div>`;
+  if (!q) return head + '<p class="mute">Type something to search.</p></div></section>';
+  const rows = await need(search(q, type), `Searching MusicBrainz for "${q}"…`, tok);
+  const li = rows.map(r => type === 'artist'
+    ? `<li><a href="#artist/${r.id}">${initial(r.name)}<span><b>${esc(r.name)}</b><small>${esc([r.type, r.area, r.disambiguation].filter(Boolean).join(' · '))}</small></span></a></li>`
+    : type === 'album'
+    ? `<li><a href="#release/${r.id}">${cover(r.id, r.t)}<span><b>${esc(r.t)}</b><small>${esc(r.k)} · ${esc(r.an)}${r.y ? ' · ' + r.y : ''}</small></span></a></li>`
+    : `<li><a href="#release/${r.rg}">${cover(r.rg, r.rgt)}<span><b>${esc(r.t)}</b><small>Song · ${esc(r.an)} · ${esc(r.rgt)}${r.y ? ' · ' + r.y : ''}</small></span></a></li>`).join('');
+  return head + (rows.length ? `<ul class="sres">${li}</ul>` : '<div class="empty">No matches. Try a different spelling, or another tab.</div>') + '</div></section>';
+}
+
+async function vArtist(id, tok) {
+  const a = await need(getArtist(id), 'Loading the discography from MusicBrainz… first visits to an artist can take a little while.', tok);
+  snapArtist(a);
+  const p = pct(id), all = idsOf(id).length;
+  const next = a.releases.find(r => r.g === 'Albums' && !isOn(r.id)) || a.releases.find(r => counted().includes(r.g) && !isOn(r.id));
+  const groups = GROUPS.filter(g => a.releases.some(r => r.g === g));
+  if (flt !== 'All' && !groups.includes(flt)) flt = 'All';
+  return `<section class="band"><div class="wrap ahead">
+    <div><span class="mute">Artist</span><div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap"><h1>${esc(a.name)}</h1>${heart('a', a.id, a.name)}</div>
+      <div class="meta">${esc([a.genre, a.area, a.since ? 'active since ' + a.since : '', a.disambiguation].filter(Boolean).join(' · '))}</div>
+      ${next ? `<p style="margin-top:22px">Up next for you: <a class="crumb" href="#release/${next.id}">${esc(next.t)}</a> <span class="mute">${next.y ? '(' + next.y + ')' : ''}</span></p>` : all ? '<p style="margin-top:22px"><b>Discography complete.</b></p>' : ''}
+    </div>
+    <div class="meter"><div class="pct">${p}%</div><p>${done(id)} of ${all} ${S.count === 'all' ? 'releases' : 'albums and EPs'} logged</p>${seg(id, true)}
+      <label class="scope"><input type="checkbox" id="scope" ${S.count === 'all' ? 'checked' : ''}> Count singles and other releases too</label></div>
+  </div></section>
+  <section class="rule"><div class="wrap band" style="padding-top:20px">
+    <div class="chips" role="group" aria-label="Filter releases">${['All', ...groups].map(g => `<button class="chip${flt === g ? ' on' : ''}" data-act="flt" data-v="${g}" aria-pressed="${flt === g}">${g}</button>`).join('')}</div>
+    ${groups.filter(g => flt === 'All' || flt === g).map(g => { const rs = a.releases.filter(r => r.g === g);
+      return `<div class="sec-title"><h2>${g}</h2><span class="mute">${rs.filter(r => isOn(r.id)).length} / ${rs.length}</span></div>
+      <div class="grid">${rs.map(r => { const on = isOn(r.id); return `<div class="rcard${on ? ' on' : ''}">
+        <a class="t" href="#release/${r.id}">${cover(r.id, r.t)}<h3>${esc(r.t)}</h3></a>
+        <div class="sub"><span>${r.y || ''}${g === 'Other' ? ' · ' + esc(r.k) : ''} ${mini(S.log[r.id]?.r)}</span>
+        <button class="tick${on ? ' on' : ''}" data-act="log" data-id="${r.id}" aria-pressed="${on}" aria-label="${on ? 'Listened: ' : 'Mark listened: '}${esc(r.t)}">${on ? CHECK : PLUS}</button></div>
+      </div>`; }).join('')}</div>`; }).join('') || '<div class="empty">MusicBrainz has no official releases listed for this artist.</div>'}
+  </div></section>`;
+}
+
+async function vRelease(id, tok) {
+  const r = await need(getRelease(id), 'Loading the tracklist from MusicBrainz…', tok);
+  KNOWN[id] = {...KNOWN[id], ...r};
+  if (S.log[id] || S.fav.r.includes(id)) remember(id);
+  const e = S.log[id] || {r:0, t:'', l:0}, heard = new Set(heardOf(id));
+  let disc = null;
+  return `<section class="band"><div class="wrap rel">
+    <div>${cover(id, r.t, 500)}</div>
+    <div>
+      ${r.aid ? `<a class="crumb" href="#artist/${r.aid}">${esc(r.an)}</a>` : `<span>${esc(r.an)}</span>`}
+      <h1>${esc(r.t)}</h1>
+      <div class="mute">${esc(r.k)}${r.y ? ' · ' + r.y : ''}${r.tracks.length ? ` · ${r.tracks.length} track${r.tracks.length > 1 ? 's' : ''}` : ''}</div>
+      <div class="score">
+        <div class="num${e.r ? '' : ' none'}">${e.r ? e.r.toFixed(1) : '–'}</div>
+        <div class="who"><b>Your score</b><span>${e.r ? `${e.r/2} stars` : 'Tap the stars to rate it'}</span></div>
+      </div>
+      <div class="actions">
+        <button class="btn${e.l ? ' on' : ''}" data-act="log" data-id="${id}" aria-pressed="${!!e.l}">${e.l ? CHECK + ' Listened' : PLUS + ' Log as listened'}</button>
+        ${stars(e.r || 0, id)}
+        ${heart('r', id, r.t)}
+        <button class="btn" disabled title="Coming later">▶ Preview snippet</button>
+      </div>
+      <label class="l" for="rev">Your review</label>
+      <textarea id="rev" data-id="${id}" placeholder="What did you make of it?">${esc(e.t || '')}</textarea>
+      <div class="saved" id="saved">${e.t ? 'Saved' : ''}</div>
+      <div class="inline">
+        <div><label class="l" for="dt" style="margin-top:8px">Date listened</label><input id="dt" type="date" data-id="${id}" value="${esc(e.d || '')}" max="${today()}"></div>
+        <div><label class="l" for="addl" style="margin-top:8px">Add to a list</label>
+          <div class="inline"><select id="addl">${S.lists.map(l => `<option value="${esc(l.id)}">${esc(l.name)}${l.items.includes(id) ? ' (added)' : ''}</option>`).join('') || '<option value="">No lists yet</option>'}</select>
+          <button class="btn" data-act="addto" data-id="${id}" ${S.lists.length ? '' : 'disabled'}>Add</button></div></div>
+      </div>
+    </div>
+  </div></section>
+  <section class="band rule"><div class="wrap">
+    <div class="head2"><h2>Tracklist</h2>${r.tracks.length ? `<span class="mute">${heard.size} / ${allTracks(id).length} heard</span>` : ''}</div>
+    ${r.tracks.length ? `<ol class="tracks">${r.tracks.map((t, i) => { const h = heard.has(t.rid); const d = t.disc && t.disc !== disc ? `<li class="disc">Disc ${disc = t.disc}</li>` : '';
+      return `${d}<li class="${h ? 'on' : ''}"><span class="n">${i + 1}</span><span class="nm">${esc(t.t)}</span><span class="len">${fmtLen(t.len)}</span>
+      ${heart('s', t.rid, t.t)}
+      <button class="tick${h ? ' on' : ''}" data-act="track" data-id="${id}" data-rid="${esc(t.rid)}" aria-pressed="${h}" aria-label="${h ? 'Heard' : 'Mark heard'}: ${esc(t.t)}">${h ? CHECK : PLUS}</button></li>`; }).join('')}</ol>`
+    : '<div class="empty">MusicBrainz has no tracklist for this release yet.</div>'}
+  </div></section>`;
+}
+
+function vDiary() {
+  const rows = Object.entries(S.log).filter(([id, e]) => e.l && S.meta[id]).sort((a, b) => logKey(b[1]).localeCompare(logKey(a[1])));
+  return `<section class="band"><div class="wrap">
+    <h1>Diary</h1><p class="lede">Everything you've logged, newest first.</p>
+    ${rows.length ? `<table class="stack"><thead><tr><th>Date</th><th></th><th>Release</th><th>Rating</th><th>Review</th></tr></thead><tbody>
+    ${rows.map(([id, e]) => { const m = S.meta[id], d = dparts(e.d); return `<tr>
+      <td class="date"><b>${d.d || ''}</b>${d.m ? MON[d.m-1] + ' ' + d.y : ''}</td>
+      <td><a href="#release/${id}" aria-label="${esc(m.t)}">${cover(id, m.t)}</a></td>
+      <td><a href="#release/${id}">${esc(m.t)}</a><br><span class="mute">${esc(m.an)}${m.y ? ' · ' + m.y : ''}</span></td>
+      <td>${mini(e.r)}</td><td class="serif">${esc(e.t)}</td></tr>`; }).join('')}</tbody></table>` : '<div class="empty">Nothing logged yet.</div>'}
+  </div></section>`;
+}
+
+function vLists() {
+  return `<section class="band"><div class="wrap">
+    <h1>Lists</h1><p class="lede">Rank, collect and share releases.</p>
+    <form class="newlist" id="nl">
+      <div><label for="ln">List name</label><input id="ln" type="text" required placeholder="Albums for a long drive"></div>
+      <div><label for="ld">Description</label><input id="ld" type="text" placeholder="Optional"></div>
+      <button class="btn dark" type="submit">Create list</button>
+    </form>
+    ${S.lists.length ? `<div class="lists">${S.lists.map(l => `<a class="lcard" href="#list/${esc(l.id)}">
+      <div class="quad">${[0,1,2,3].map(i => l.items[i] ? cover(l.items[i], info(l.items[i])?.t) : '<div class="ph"></div>').join('')}</div>
+      <h3>${esc(l.name)}</h3><p>${l.items.length} release${l.items.length === 1 ? '' : 's'}${l.desc ? ' · ' + esc(l.desc) : ''}</p></a>`).join('')}</div>` : '<div class="empty" style="margin-top:20px">No lists yet. Create one above, then add releases from any album page.</div>'}
+  </div></section>`;
+}
+const shareText = l => `${l.name}${l.desc ? '\n' + l.desc : ''}\n\n` + l.items.map((id, i) => { const m = info(id); return m ? `${i+1}. ${m.t} — ${m.an}${m.y ? ' (' + m.y + ')' : ''}` : ''; }).join('\n');
+function vList(l) {
+  const opts = Object.entries(S.meta).filter(([id]) => !l.items.includes(id)).sort((a, b) => (a[1].an + a[1].t).localeCompare(b[1].an + b[1].t));
+  return `<section class="band"><div class="wrap">
+    <a class="crumb" href="#lists">All lists</a>
+    <h1 style="margin-top:12px">${esc(l.name)}</h1>${l.desc ? `<p class="lede">${esc(l.desc)}</p>` : '<p></p>'}
+    <div class="actions"><button class="btn dark" data-act="copy" data-id="${esc(l.id)}">Copy list to share</button><button class="btn" data-act="dellist" data-id="${esc(l.id)}">Delete list</button></div>
+    <ol class="litems">${l.items.map((id, i) => { const m = info(id) || {t:'Unknown release', an:''}; return `<li>${cover(id, m.t)}
+      <div class="nm"><a href="#release/${id}">${esc(m.t)}</a><small>${esc(m.an)}${m.y ? ' · ' + m.y : ''} ${mini(S.log[id]?.r)}</small></div>
+      <button class="tick" data-act="up" data-id="${esc(l.id)}" data-i="${i}" aria-label="Move up" ${i ? '' : 'disabled'}>↑</button>
+      <button class="tick" data-act="rm" data-id="${esc(l.id)}" data-i="${i}" aria-label="Remove ${esc(m.t)}">✕</button></li>`; }).join('')}</ol>
+    ${l.items.length ? '' : '<div class="empty">Empty list. Add releases below or from any album page.</div>'}
+    ${opts.length ? `<div class="inline" style="margin-top:20px"><select id="addr" aria-label="Release to add">${opts.map(([id, m]) => `<option value="${id}">${esc(m.an)} — ${esc(m.t)}</option>`).join('')}</select><button class="btn" data-act="additem" data-id="${esc(l.id)}">Add release</button></div><p class="hint">Shows releases you've logged or favourited.</p>` : ''}
+    <div class="share" id="sharebox">${esc(shareText(l))}</div>
+  </div></section>`;
+}
+
+function vFollowing() {
+  return `<section class="band"><div class="wrap">
+    <h1>Following</h1><p class="lede">Follow listeners and artists to see their progress, rotation and reviews. Following is one-way and every profile is open.</p>
+    <div class="soon">
+      <div><h3>Arrives with accounts</h3><p>Following needs other people on Sleeve, so it switches on once accounts and a shared server are in place. Your logs, ratings and lists already save, ready to carry over.</p></div>
+      <div><h3>Verified artists <span class="vbadge" aria-hidden="true">✓</span></h3><p>Artists will be able to claim their page, get a verified badge, share their own rotation and reviews, and be followed like anyone else.</p></div>
+    </div>
+  </div></section>`;
+}
+
+function vProfile() {
+  const arts = Object.keys(S.artists).filter(aid => done(aid)).sort((a, b) => pct(b) - pct(a) || done(b) - done(a));
+  const logged = Object.values(S.log).filter(e => e.l).length;
+  const revs = Object.entries(S.log).filter(([id, e]) => e.t && S.meta[id]).sort((a, b) => logKey(b[1]).localeCompare(logKey(a[1])));
+  const name = S.name || 'You';
+  const artOpts = [...new Set([...S.fav.a, ...Object.keys(S.artists)])].filter(aid => S.artists[aid]);
+  const sel = (id, cur, opts) => `<select id="${id}" aria-label="Rotation slot">${[['', 'Nothing'], ...opts].map(([v, l]) => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
+  return `<section class="band"><div class="wrap phead">
+    <span class="av big" aria-hidden="true">${esc(name[0])}</span>
+    <div><h1>${esc(name)}</h1><div class="handle">@you</div>${S.bio ? `<p class="bio">${esc(S.bio)}</p>` : ''}
+      <details class="edit"><summary>Edit profile</summary><div class="inline"><input id="pname" type="text" aria-label="Display name" placeholder="Display name" value="${esc(S.name)}"><input id="pbio" type="text" aria-label="Bio" placeholder="A line about your taste" value="${esc(S.bio)}"></div></details></div>
+    <div class="stats">
+      <div><b>${logged}</b><span>logged</span></div>
+      <div><b>${arts.filter(aid => pct(aid) === 100).length}</b><span>completed</span></div>
+      <div><b>${revs.length}</b><span>reviews</span></div>
+      <div><b>${S.fav.a.length + S.fav.r.length + S.fav.s.length}</b><span>favourites</span></div>
+    </div>
+  </div></section>
+  <section class="band rule"><div class="wrap">
+    <div class="head2"><h2>Rotation</h2><span class="src">Picked by hand · Spotify sync coming later</span></div>
+    <h3 class="rh">Top artists</h3>
+    <div class="rots">${[0,1,2].map(i => { const aid = S.rot.a[i], a = S.artists[aid]; return a
+      ? `<a class="rot" href="#artist/${aid}">${initial(a.name, 'rart')}<b>${esc(a.name)}</b><small>${esc(a.genre || a.area || '')}</small></a>`
+      : '<div class="rot"><div class="rph">Empty</div></div>'; }).join('')}</div>
+    <h3 class="rh">Top songs</h3>
+    <ol class="rsongs">${[0,1,2].map(i => { const rid = S.rot.s[i], s = S.songs[rid]; return s
+      ? `<li><a href="#release/${s.rg}">${cover(s.rg, s.rgt)}<span><b>${esc(s.t)}</b><small>${esc(s.an)}</small></span></a></li>`
+      : '<li class="ph">Empty</li>'; }).join('')}</ol>
+    <details class="edit" id="rotedit"><summary>Change rotation</summary>
+      <div class="inline">${[0,1,2].map(i => sel('rota' + i, S.rot.a[i] || '', artOpts.map(aid => [aid, S.artists[aid].name]))).join('')}</div>
+      <div class="inline" style="margin-top:8px">${[0,1,2].map(i => sel('rots' + i, S.rot.s[i] || '', S.fav.s.filter(rid => S.songs[rid]).map(rid => [rid, `${S.songs[rid].t} — ${S.songs[rid].an}`]))).join('')}</div>
+      <p class="hint">Artists come from ones you've visited. Songs come from your favourites: heart a track on any album page to add it here.</p>
+    </details>
+  </div></section>
+  <section class="band rule"><div class="wrap">
+    <h2>Discography progress</h2>
+    ${arts.length ? `<ul class="prog">${arts.map(aid => { const a = S.artists[aid], p = pct(aid); return `<li>
+      <a href="#artist/${aid}">${esc(a.name)}${p === 100 ? '<span class="stamp">Complete</span>' : ''}<small>${done(aid)} of ${idsOf(aid).length}</small></a>
+      ${seg(aid)}<span class="pct${p === 100 ? ' done' : ''}">${p}%</span></li>`; }).join('')}</ul>` : '<div class="empty" style="margin-top:16px">No artists started yet.</div>'}
+  </div></section>
+  <section class="band rule"><div class="wrap">
+    <h2>Favourites</h2>
+    <div class="favs">
+      <div><h3>Artists</h3>${S.fav.a.filter(aid => S.artists[aid]).map(aid => `<a class="frow" href="#artist/${aid}">${initial(S.artists[aid].name)}<span><b>${esc(S.artists[aid].name)}</b><small>${pct(aid)}% complete</small></span></a>`).join('') || '<p class="mute">None yet. Tap the heart on an artist.</p>'}</div>
+      <div><h3>Albums &amp; releases</h3><div class="fgrid">${S.fav.r.map(id => `<a href="#release/${id}">${cover(id, info(id)?.t)}<div style="margin-top:4px">${esc(info(id)?.t || '')}</div></a>`).join('')}</div>${S.fav.r.length ? '' : '<p class="mute">None yet. Tap the heart on a release.</p>'}</div>
+      <div><h3>Songs</h3>${S.fav.s.filter(rid => S.songs[rid]).map(rid => { const s = S.songs[rid]; return `<a class="frow" href="#release/${s.rg}">${cover(s.rg, s.rgt)}<span><b>${esc(s.t)}</b><small>${esc(s.an)} · ${esc(s.rgt)}</small></span></a>`; }).join('') || '<p class="mute">None yet. Tap the heart next to a track.</p>'}</div>
+    </div>
+  </div></section>
+  <section class="band rule"><div class="wrap">
+    <h2>Reviews</h2>
+    ${revs.length ? `<div class="revs">${revs.map(([id, e]) => { const m = S.meta[id]; return `<div class="rev"><a href="#release/${id}" aria-label="${esc(m.t)}">${cover(id, m.t)}</a><div><a href="#release/${id}">${esc(m.t)}</a> <span class="mute">${esc(m.an)}</span><div>${mini(e.r)}</div><p>${esc(e.t)}</p></div></div>`; }).join('')}</div>` : '<div class="empty" style="margin-top:16px">No reviews yet.</div>'}
+  </div></section>`;
+}
+
+/* ================= router ================= */
+async function render(keep) {
+  const tok = ++navTok, h = location.hash.slice(1) || 'home', [v, a, ...rest] = h.split('/');
+  const b = decodeURIComponent(rest.join('/'));
+  const navOf = {artist:'home', home:'home', diary:'diary', lists:'lists', list:'lists', following:'following', profile:'profile'};
+  document.querySelectorAll('[data-nav]').forEach(x => x.dataset.nav === navOf[v] ? x.setAttribute('aria-current', 'page') : x.removeAttribute('aria-current'));
+  if (h !== lastHash && !keep) flt = v === 'artist' && lastHash?.startsWith('artist/' + a) ? flt : 'All';
+  let html;
+  try {
+    if (v === 'artist' && a) html = await vArtist(a, tok);
+    else if (v === 'release' && a) html = await vRelease(a, tok);
+    else if (v === 'search') html = await vSearch(a, b, tok);
+    else if (v === 'diary') html = vDiary();
+    else if (v === 'lists') html = vLists();
+    else if (v === 'list' && S.lists.find(l => l.id === a)) html = vList(S.lists.find(l => l.id === a));
+    else if (v === 'following') html = vFollowing();
+    else if (v === 'profile') html = vProfile();
+    else html = vHome();
+  } catch (e) { html = errorView(e.message); }
+  if (tok !== navTok) return;  // the user moved on while we were loading
+  const y = scrollY;
+  $('app').innerHTML = html;
+  if (h !== lastHash) { lastHash = h; if (!keep) scrollTo(0, 0); } else scrollTo(0, y);
+}
+addEventListener('hashchange', () => render(false));
+
+/* ================= events ================= */
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-act]'); if (!b || b.disabled) return;
+  const {act, id} = b.dataset, i = +b.dataset.i, title = () => info(id)?.t || 'release';
+  if (act === 'retry') render(true);
+  if (act === 'flt') { flt = b.dataset.v; render(true); }
+  if (act === 'log') { const on = !isOn(id); commit(on ? `Logged ${title()}` : `Removed ${title()} from your log`, () => setLogged(id, on)); }
+  if (act === 'track') { let m = ''; commit(null, () => { m = toggleTrack(id, b.dataset.rid); }); if (m) toast(m); }
+  if (act === 'fav') {
+    const {k, v} = b.dataset, on = !isFav(k, v);
+    let label = k === 'a' ? S.artists[v]?.name : k === 'r' ? info(v)?.t : null;
+    commit(null, () => {
+      if (k === 'r') remember(v);
+      if (k === 's') { const rg = location.hash.split('/')[1], r = KNOWN[rg], t = r?.tracks.find(x => x.rid === v); if (t) { S.songs[v] = {t:t.t, rg, rgt:r.t, an:r.an}; label = t.t; } }
+      S.fav[k] = on ? [...S.fav[k], v] : S.fav[k].filter(x => x !== v);
+      if (!on && k === 's') S.rot.s = S.rot.s.filter(x => x !== v);
+    });
+    toast(on ? `${label || 'Item'} added to favourites` : `${label || 'Item'} removed from favourites`);
+  }
+  if (act === 'addto') { const l = S.lists.find(x => x.id === $('addl').value); if (!l) return; if (l.items.includes(id)) return toast('Already in that list', false); commit(`Added to ${l.name}`, () => { remember(id); l.items.push(id); }); }
+  if (act === 'additem') { const l = S.lists.find(x => x.id === id), v = $('addr').value; if (l && v) commit(`Added ${info(v)?.t}`, () => l.items.push(v)); }
+  if (act === 'rm') { const l = S.lists.find(x => x.id === id); commit(`Removed ${info(l.items[i])?.t || 'release'}`, () => l.items.splice(i, 1)); }
+  if (act === 'up') { const l = S.lists.find(x => x.id === id); commit(null, () => { [l.items[i-1], l.items[i]] = [l.items[i], l.items[i-1]]; }); }
+  if (act === 'dellist') { const l = S.lists.find(x => x.id === id); commit(`Deleted ${l.name}`, () => { S.lists = S.lists.filter(x => x !== l); }); location.hash = 'lists'; }
+  if (act === 'copy') { const t = shareText(S.lists.find(x => x.id === id));
+    (navigator.clipboard?.writeText(t) || Promise.reject()).then(() => { b.textContent = 'Copied'; }, () => { const r = document.createRange(); r.selectNodeContents($('sharebox')); getSelection().removeAllRanges(); getSelection().addRange(r); b.textContent = 'Press Cmd+C to copy'; }); }
+});
+
+/* stars: click position or arrow keys */
+function setStars(el, v) {
+  const id = el.dataset.stars; v = Math.max(0, Math.min(10, v));
+  commit(v ? `Rated ${info(id)?.t} ${v/2} stars` : 'Rating cleared', () => rate(id, v));
+  setTimeout(() => document.querySelector('[data-stars]')?.focus());
+}
+document.addEventListener('click', e => { const el = e.target.closest('[data-stars]'); if (!el) return;
+  const box = el.getBoundingClientRect(), v = Math.max(1, Math.ceil((e.clientX - box.left) / box.width * 10));
+  setStars(el, v === (S.log[el.dataset.stars]?.r || 0) ? 0 : v); });
+document.addEventListener('keydown', e => { const el = e.target.closest?.('[data-stars]'); if (!el) return;
+  const cur = S.log[el.dataset.stars]?.r || 0;
+  if (e.key === 'ArrowRight' || e.key === 'ArrowUp') { e.preventDefault(); setStars(el, cur + 1); }
+  if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') { e.preventDefault(); setStars(el, cur - 1); }
+  if (e.key === '0' || e.key === 'Backspace') { e.preventDefault(); setStars(el, 0); } });
+
+/* typing saves as you go, without re-rendering */
+document.addEventListener('input', e => {
+  const t = e.target;
+  if (t.id === 'pname' || t.id === 'pbio') { S[t.id === 'pname' ? 'name' : 'bio'] = t.value.slice(0, 120); persist(); }
+  if (t.id === 'rev') { const id = t.dataset.id; remember(id); S.log[id] = {...(S.log[id] || {r:0, l:1, d:today(), at:Date.now()}), t:t.value}; persist(); $('saved').textContent = 'Saved'; }
+});
+document.addEventListener('change', e => {
+  const t = e.target;
+  if (t.id === 'scope') commit(t.checked ? 'Now counting every release' : 'Now counting albums and EPs', () => { S.count = t.checked ? 'all' : 'core'; });
+  if (t.id === 'dt' && t.value) commit('Date updated', () => { remember(t.dataset.id); S.log[t.dataset.id] = {...(S.log[t.dataset.id] || {r:0, t:''}), l:1, at:stamp(t.dataset.id), d:t.value}; });
+  if (/^rot[as][0-2]$/.test(t.id)) {
+    const k = t.id[3], vals = [0,1,2].map(i => $('rot' + k + i).value).filter(Boolean);
+    commit('Rotation updated', () => { S.rot[k] = [...new Set(vals)]; });
+    setTimeout(() => $('rotedit')?.setAttribute('open', ''));
+  }
+});
+document.addEventListener('submit', e => {
+  if (e.target.id === 'nl') {
+    e.preventDefault(); const name = $('ln').value.trim(); if (!name) return;
+    const l = {id:'l' + Date.now().toString(36), name, desc:$('ld').value.trim(), items:[]};
+    commit(`Created ${name}`, () => S.lists.push(l)); location.hash = 'list/' + l.id;
+  }
+});
+
+/* ================= search box ================= */
+const q = $('q'), res = $('res');
+let st, hi = -1;
+function showRes(html) { res.innerHTML = html; res.classList.add('on'); hi = -1; }
+q.addEventListener('input', () => {
+  clearTimeout(st); const s = q.value.trim();
+  if (s.length < 2) { res.classList.remove('on'); return; }
+  st = setTimeout(async () => {
+    showRes('<p class="mute">Searching…</p>');
+    try {
+      const rows = (await search(s, 'artist')).slice(0, 5);
+      if (q.value.trim() !== s) return;
+      showRes(rows.map(r => `<a href="#artist/${r.id}">${initial(r.name)}<span><b>${esc(r.name)}</b><small>${esc([r.type, r.area, r.disambiguation].filter(Boolean).join(' · '))}</small></span></a>`).join('')
+        + `<a class="more" href="#search/album/${encodeURIComponent(s)}">Albums and songs matching "${esc(s)}"</a>`);
+    } catch (err) { if (q.value.trim() === s) showRes(`<p class="mute">${esc(err.message)}</p>`); }
+  }, 450);
+});
+$('sform').addEventListener('submit', e => {
+  e.preventDefault(); const as = res.querySelectorAll('a');
+  if (hi >= 0 && as[hi]) location.hash = as[hi].getAttribute('href');
+  else if (q.value.trim()) location.hash = 'search/artist/' + encodeURIComponent(q.value.trim());
+  closeSearch();
+});
+q.addEventListener('keydown', e => {
+  const as = res.querySelectorAll('a');
+  if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && as.length) { e.preventDefault(); hi = (hi + (e.key === 'ArrowDown' ? 1 : -1) + as.length) % as.length; as.forEach((a, i) => a.classList.toggle('hl', i === hi)); }
+  if (e.key === 'Escape') closeSearch();
+});
+function closeSearch() { clearTimeout(st); q.value = ''; res.classList.remove('on'); q.blur(); }
+res.addEventListener('click', e => { if (e.target.closest('a')) setTimeout(closeSearch); });
+document.addEventListener('click', e => { if (!e.target.closest('.search')) res.classList.remove('on'); });
+
+/* label stacked table cells on phones */
+new MutationObserver(() => { for (const c of document.querySelectorAll('.stack td:not([data-l])')) { let i = 0, p = c; while ((p = p.previousElementSibling)) i += p.colSpan; c.dataset.l = c.closest('table').rows[0].cells[i]?.textContent || ''; } }).observe(document, {childList:true, subtree:true});
+
+/* ================= boot ================= */
+fetch('/api/state').then(r => r.json()).then(d => { if (d && d.v === 2) S = {...blank(), ...d}; })
+  .catch(() => toast("Couldn't load your saved data. Is the Sleeve server running?", false))
+  .finally(() => render(false));
+}
