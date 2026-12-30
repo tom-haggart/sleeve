@@ -60,6 +60,9 @@ class MusicBrainz:
                 except urllib.error.HTTPError as e:
                     if e.code not in (429, 503) or attempt == tries - 1:
                         raise
+                except (urllib.error.URLError, TimeoutError, OSError):
+                    if attempt == tries - 1:  # slow or dropped connection: retry
+                        raise
             time.sleep(1.5 * (attempt + 1))  # MusicBrainz busy: back off and retry
         raise RuntimeError("unreachable")
 
@@ -171,7 +174,12 @@ def shape_rg_search(d):
             continue
         kind = kind_of(g.get("primary-type"), sec)
         out.append({"id": g["id"], "t": g["title"], "y": year_of(g.get("first-release-date")), "k": kind,
-                    "an": credit_name(g.get("artist-credit")), "aid": credit_id(g.get("artist-credit"))})
+                    "an": credit_name(g.get("artist-credit")), "aid": credit_id(g.get("artist-credit")),
+                    "_rank": (-(g.get("score", 0) // 10), -g.get("count", 1))})
+    # Equal text matches: the group with more releases (pressings, reissues) is the better-known one.
+    out.sort(key=lambda r: r["_rank"])
+    for r in out:
+        del r["_rank"]
     return out
 
 
@@ -198,7 +206,12 @@ def shape_recording_search(d):
         seen.add(key)
         out.append({"rid": rec["id"], "t": rec["title"], "an": credit_name(rec.get("artist-credit")),
                     "aid": credit_id(rec.get("artist-credit")), "rg": rel["release-group"]["id"],
-                    "rgt": rel["release-group"].get("title") or rel.get("title"), "y": year_of(rel.get("date"))})
+                    "rgt": rel["release-group"].get("title") or rel.get("title"), "y": year_of(rel.get("date")),
+                    "_rank": (-(rec.get("score", 0) // 10), -len(rec.get("releases", [])))})
+    # Equal text matches: the recording on more releases is usually the original, not a cover.
+    out.sort(key=lambda r: r["_rank"])
+    for r in out:
+        del r["_rank"]
     return out
 
 
