@@ -277,3 +277,17 @@ img.cv{object-fit:cover;background:var(--soft)}
 .soon p{margin:0;color:var(--mute)}
 .vbadge{display:inline-grid;place-items:center;width:22px;height:22px;border-radius:50%;background:var(--acc);color:#fff;font-size:13px;vertical-align:4px;margin-left:6px}
 @media(max-width:700px){.rsongs{grid-template-columns:minmax(0,1fr)}.soon{grid-template-columns:minmax(0,1fr)}}
+
+/* artist page banner: the artist's photo behind the header, percentage box stays white */
+.artist-hero{position:relative;background:#111;color:#fff;overflow:hidden;isolation:isolate}
+.artist-hero::before{content:"";position:absolute;inset:0;z-index:-2;background:var(--pic) center 30%/cover no-repeat}
+.artist-hero::after{content:"";position:absolute;inset:0;z-index:-1;background:linear-gradient(90deg,rgba(0,0,0,.82) 0%,rgba(0,0,0,.55) 55%,rgba(0,0,0,.25) 100%)}
+.artist-hero .mute,.artist-hero .meta{color:rgba(255,255,255,.82)}
+.artist-hero .crumb{border-color:#fff}
+.artist-hero .tick.heart{background:transparent;border-color:#fff;color:#fff}
+.artist-hero .tick.heart.on{color:var(--acc);border-color:var(--acc);background:#fff}
+.artist-hero .meter{background:#fff;color:var(--ink)}
+.artist-hero .meter .scope{color:var(--ink)}
+.artist-hero .ahead{min-height:clamp(240px,30vw,360px)}
+.artist-hero h1{font-size:clamp(40px,7vw,76px)}
+img.av,img.rart{object-fit:cover;padding:0}

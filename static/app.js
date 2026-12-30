@@ -15,7 +15,7 @@ const CHECK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke
 const PLUS = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
 const HEART = on => `<svg viewBox="0 0 24 24" fill="${on?'currentColor':'none'}" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round" aria-hidden="true"><path d="M12 20s-7.5-4.6-9.3-9.2C1.5 7.6 3.6 4.5 6.9 4.5c2 0 3.6 1.1 5.1 3 1.5-1.9 3.1-3 5.1-3 3.3 0 5.4 3.1 4.2 6.3C19.5 15.4 12 20 12 20z"/></svg>`;
 
-/* ================= API (our server, which talks to MusicBrainz) ================= */
+/* ================= API (our server, which talks to Deezer) ================= */
 async function api(path) {
   let r;
   try { r = await fetch('/api/' + path); } catch { throw new Error("Can't reach the Sleeve server. Is it still running?"); }
@@ -30,7 +30,7 @@ const getRelease = id => cached('r:' + id, () => api('release/' + id));
 const search = (q, t) => cached(`s:${t}:${q.toLowerCase()}`, () => api(`search?type=${t}&q=${encodeURIComponent(q)}`));
 
 /* ================= state, saved to data/state.json by the server ================= */
-const blank = () => ({v:2, name:'', bio:'', log:{}, tr:{}, meta:{}, artists:{}, songs:{}, fav:{a:[], r:[], s:[]}, rot:{a:[], s:[]}, lists:[], count:'core'});
+const blank = () => ({v:3, name:'', bio:'', log:{}, tr:{}, meta:{}, artists:{}, songs:{}, fav:{a:[], r:[], s:[]}, rot:{a:[], s:[]}, lists:[], count:'core'});
 let S = blank(), saveTimer, undoSnap = null, toastTimer, flt = 'All', lastHash = null, navTok = 0;
 function persist() {
   clearTimeout(saveTimer);
@@ -52,13 +52,13 @@ const KNOWN = {};
 const info = id => KNOWN[id] || S.meta[id];
 function remember(id) {
   const k = KNOWN[id]; if (!k) return;
-  S.meta[id] = {t:k.t, y:k.y, k:k.k, g:k.g || groupOf(k.k), an:k.an, aid:k.aid, n: k.tracks ? k.tracks.length : S.meta[id]?.n};
+  S.meta[id] = {t:k.t, y:k.y, k:k.k, g:k.g || groupOf(k.k), an:k.an, aid:k.aid, c:k.c || S.meta[id]?.c || '', n: k.tracks ? k.tracks.length : S.meta[id]?.n};
 }
 function snapArtist(a) {
   a.releases.forEach(r => { KNOWN[r.id] = {...KNOWN[r.id], ...r, an:a.name, aid:a.id}; if (S.log[r.id] || S.fav.r.includes(r.id)) remember(r.id); });
   const ids = Object.fromEntries(GROUPS.map(g => [g, a.releases.filter(r => r.g === g).map(r => r.id)]));
   const prev = S.artists[a.id];
-  S.artists[a.id] = {name:a.name, genre:a.genre, area:a.area, ids};
+  S.artists[a.id] = {name:a.name, genre:a.genre, pic:a.pic, ids};
   if (JSON.stringify(prev) !== JSON.stringify(S.artists[a.id])) persist();
 }
 
@@ -103,7 +103,17 @@ function placeholder(id) {
   if (p === 3) s = `<rect x="20" y="20" width="60" height="60" fill="none" stroke="${b}" stroke-width="7"/><rect x="38" y="38" width="24" height="24" fill="${b}"/>`;
   return `<svg class="cv" viewBox="0 0 100 100" aria-hidden="true"><rect width="100" height="100" fill="${a}"/>${s}</svg>`;
 }
-const cover = (id, title, size = 250) => id ? `<img class="cv" src="https://coverartarchive.org/release-group/${id}/front-${size}" alt="${esc(title)} cover" loading="lazy" data-id="${id}">` : placeholder('');
+const urlOf = id => KNOWN[id]?.c || S.meta[id]?.c || Object.values(S.songs).find(s => s.rg === id)?.c || '';
+const cover = (id, title, size = 250) => { let u = urlOf(id); if (!u) return placeholder(id); if (size > 250) u = u.replace('/250x250-', '/1000x1000-');
+  return `<img class="cv" src="${esc(u)}" alt="${esc(title)} cover" loading="lazy" data-id="${esc(id)}">`; };
+const avatar = (pic, name) => pic ? `<img class="av" src="${esc(pic)}" alt="" loading="lazy">` : initial(name);
+const fmtFans = new Intl.NumberFormat('en-GB', {notation:'compact', maximumFractionDigits:1});
+const fans = n => fmtFans.format(n).toUpperCase() + ' fans';
+/* Remember covers from search results so they can be drawn anywhere. */
+function seen(rows, type) {
+  if (type === 'album') rows.forEach(r => { KNOWN[r.id] = {...r, ...KNOWN[r.id], c:r.c}; });
+  if (type === 'song') rows.forEach(r => { KNOWN[r.rg] = {t:r.rgt, an:r.an, aid:r.aid, ...KNOWN[r.rg], c:r.c}; });
+}
 // No art in the Cover Art Archive: swap in a generated placeholder.
 document.addEventListener('error', e => { const t = e.target; if (t.tagName === 'IMG' && t.classList.contains('cv')) t.outerHTML = placeholder(t.dataset.id); }, true);
 const initial = (name, cls = 'av') => `<span class="${cls}" aria-hidden="true">${esc((name || '?').replace(/^the\s+/i, '')[0] || '?')}</span>`;
@@ -114,10 +124,10 @@ const heart = (k, v, label) => { const on = isFav(k, v); return `<button class="
 const loadingView = label => `<div class="wrap loading"><i></i><span>${esc(label)}</span></div>`;
 const errorView = msg => `<div class="wrap"><div class="err"><b>Couldn't load this.</b> ${esc(msg)} <button class="btn" data-act="retry" style="margin-left:8px">Try again</button></div></div>`;
 
-/* Show a loading message if data takes more than a moment (first visits hit MusicBrainz). */
+/* Show a loading message if data takes more than a moment. */
 async function need(p, label, tok) {
   const t = setTimeout(() => { if (tok === navTok) $('app').innerHTML = loadingView(label); }, 150);
-  const t2 = setTimeout(() => { if (tok === navTok) $('app').innerHTML = loadingView(label + ' MusicBrainz is busy right now, so this may take up to a minute.'); }, 8000);
+  const t2 = setTimeout(() => { if (tok === navTok) $('app').innerHTML = loadingView(label + ' This is taking longer than usual.'); }, 8000);
   try { return await p; } finally { clearTimeout(t); clearTimeout(t2); }
 }
 
@@ -147,7 +157,7 @@ function vHome() {
   <section class="band rule"><div class="wrap">
     <div class="head2"><h2>Discography progress</h2><span class="mute">Each block is one ${S.count === 'all' ? 'release' : 'album or EP'}</span></div>
     ${arts.length ? `<div class="artists">${arts.map(aid => { const a = S.artists[aid]; return `<a class="acard" href="#artist/${aid}">
-      <div class="row"><div><h3>${esc(a.name)}</h3><span class="mute">${esc(a.genre || a.area || '')}</span></div><span class="pct${pct(aid) === 100 ? ' done' : ''}">${pct(aid)}%</span></div>
+      <div class="row"><div><h3>${esc(a.name)}</h3><span class="mute">${esc(a.genre || '')}</span></div><span class="pct${pct(aid) === 100 ? ' done' : ''}">${pct(aid)}%</span></div>
       ${seg(aid)}<p>${done(aid)} of ${idsOf(aid).length} logged</p></a>`; }).join('')}</div>`
     : '<div class="empty">Artists you start logging show up here with their completion.</div>'}
   </div></section>`;
@@ -158,25 +168,25 @@ async function vSearch(type, q, tok) {
   const head = `<section class="band"><div class="wrap"><span class="mute">Search</span><h1>${esc(q)}</h1>
     <div class="tabs">${tabs.map(([t, l]) => `<a class="chip${t === type ? ' on' : ''}" href="#search/${t}/${encodeURIComponent(q)}" style="display:inline-flex;align-items:center;text-decoration:none">${l}</a>`).join('')}</div>`;
   if (!q) return head + '<p class="mute">Type something to search.</p></div></section>';
-  const rows = await need(search(q, type), `Searching MusicBrainz for "${q}"…`, tok);
+  const rows = await need(search(q, type).then(rows => (seen(rows, type), rows)), `Searching for "${q}"…`, tok);
   const li = rows.map(r => type === 'artist'
-    ? `<li><a href="#artist/${r.id}">${initial(r.name)}<span><b>${esc(r.name)}</b><small>${esc([r.type, r.area, r.disambiguation].filter(Boolean).join(' · '))}</small></span></a></li>`
+    ? `<li><a href="#artist/${r.id}">${avatar(r.pic, r.name)}<span><b>${esc(r.name)}</b><small>Artist${r.fans ? ' · ' + fans(r.fans) : ''}</small></span></a></li>`
     : type === 'album'
-    ? `<li><a href="#release/${r.id}">${cover(r.id, r.t)}<span><b>${esc(r.t)}</b><small>${esc(r.k)} · ${esc(r.an)}${r.y ? ' · ' + r.y : ''}</small></span></a></li>`
-    : `<li><a href="#release/${r.rg}">${cover(r.rg, r.rgt)}<span><b>${esc(r.t)}</b><small>Song · ${esc(r.an)} · ${esc(r.rgt)}${r.y ? ' · ' + r.y : ''}</small></span></a></li>`).join('');
+    ? `<li><a href="#release/${r.id}">${cover(r.id, r.t)}<span><b>${esc(r.t)}</b><small>${esc(r.k)} · ${esc(r.an)}</small></span></a></li>`
+    : `<li><a href="#release/${r.rg}">${cover(r.rg, r.rgt)}<span><b>${esc(r.t)}</b><small>Song · ${esc(r.an)} · ${esc(r.rgt)}</small></span></a></li>`).join('');
   return head + (rows.length ? `<ul class="sres">${li}</ul>` : '<div class="empty">No matches. Try a different spelling, or another tab.</div>') + '</div></section>';
 }
 
 async function vArtist(id, tok) {
-  const a = await need(getArtist(id), 'Loading the discography from MusicBrainz… first visits to an artist can take a little while.', tok);
+  const a = await need(getArtist(id), 'Loading the discography…', tok);
   snapArtist(a);
   const p = pct(id), all = idsOf(id).length;
   const next = a.releases.find(r => r.g === 'Albums' && !isOn(r.id)) || a.releases.find(r => counted().includes(r.g) && !isOn(r.id));
   const groups = GROUPS.filter(g => a.releases.some(r => r.g === g));
   if (flt !== 'All' && !groups.includes(flt)) flt = 'All';
-  return `<section class="band"><div class="wrap ahead">
+  return `<section class="band artist-hero"${a.pic ? ` style="--pic:url(&quot;${esc(a.pic)}&quot;)"` : ''}><div class="wrap ahead">
     <div><span class="mute">Artist</span><div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap"><h1>${esc(a.name)}</h1>${heart('a', a.id, a.name)}</div>
-      <div class="meta">${esc([a.genre, a.area, a.since ? 'active since ' + a.since : '', a.disambiguation].filter(Boolean).join(' · '))}</div>
+      <div class="meta">${esc([a.genre, a.first ? 'first release ' + a.first : '', a.fans ? fans(a.fans) : ''].filter(Boolean).join(' · '))}</div>
       ${next ? `<p style="margin-top:22px">Up next for you: <a class="crumb" href="#release/${next.id}">${esc(next.t)}</a> <span class="mute">${next.y ? '(' + next.y + ')' : ''}</span></p>` : all ? '<p style="margin-top:22px"><b>Discography complete.</b></p>' : ''}
     </div>
     <div class="meter"><div class="pct">${p}%</div><p>${done(id)} of ${all} ${S.count === 'all' ? 'releases' : 'albums and EPs'} logged</p>${seg(id, true)}
@@ -190,12 +200,12 @@ async function vArtist(id, tok) {
         <a class="t" href="#release/${r.id}">${cover(r.id, r.t)}<h3>${esc(r.t)}</h3></a>
         <div class="sub"><span>${r.y || ''}${g === 'Other' ? ' · ' + esc(r.k) : ''} ${mini(S.log[r.id]?.r)}</span>
         <button class="tick${on ? ' on' : ''}" data-act="log" data-id="${r.id}" aria-pressed="${on}" aria-label="${on ? 'Listened: ' : 'Mark listened: '}${esc(r.t)}">${on ? CHECK : PLUS}</button></div>
-      </div>`; }).join('')}</div>`; }).join('') || '<div class="empty">MusicBrainz has no official releases listed for this artist.</div>'}
+      </div>`; }).join('')}</div>`; }).join('') || '<div class="empty">No releases listed for this artist.</div>'}
   </div></section>`;
 }
 
 async function vRelease(id, tok) {
-  const r = await need(getRelease(id), 'Loading the tracklist from MusicBrainz…', tok);
+  const r = await need(getRelease(id), 'Loading the tracklist…', tok);
   KNOWN[id] = {...KNOWN[id], ...r};
   if (S.log[id] || S.fav.r.includes(id)) remember(id);
   const e = S.log[id] || {r:0, t:'', l:0}, heard = new Set(heardOf(id));
@@ -233,7 +243,7 @@ async function vRelease(id, tok) {
       return `${d}<li class="${h ? 'on' : ''}"><span class="n">${i + 1}</span><span class="nm">${esc(t.t)}</span><span class="len">${fmtLen(t.len)}</span>
       ${heart('s', t.rid, t.t)}
       <button class="tick${h ? ' on' : ''}" data-act="track" data-id="${id}" data-rid="${esc(t.rid)}" aria-pressed="${h}" aria-label="${h ? 'Heard' : 'Mark heard'}: ${esc(t.t)}">${h ? CHECK : PLUS}</button></li>`; }).join('')}</ol>`
-    : '<div class="empty">MusicBrainz has no tracklist for this release yet.</div>'}
+    : '<div class="empty">No tracklist available for this release.</div>'}
   </div></section>`;
 }
 
@@ -312,7 +322,7 @@ function vProfile() {
     <div class="head2"><h2>Rotation</h2><span class="src">Picked by hand · Spotify sync coming later</span></div>
     <h3 class="rh">Top artists</h3>
     <div class="rots">${[0,1,2].map(i => { const aid = S.rot.a[i], a = S.artists[aid]; return a
-      ? `<a class="rot" href="#artist/${aid}">${initial(a.name, 'rart')}<b>${esc(a.name)}</b><small>${esc(a.genre || a.area || '')}</small></a>`
+      ? `<a class="rot" href="#artist/${aid}">${a.pic ? `<img class="rart" src="${esc(a.pic)}" alt="">` : initial(a.name, 'rart')}<b>${esc(a.name)}</b><small>${esc(a.genre || '')}</small></a>`
       : '<div class="rot"><div class="rph">Empty</div></div>'; }).join('')}</div>
     <h3 class="rh">Top songs</h3>
     <ol class="rsongs">${[0,1,2].map(i => { const rid = S.rot.s[i], s = S.songs[rid]; return s
@@ -333,7 +343,7 @@ function vProfile() {
   <section class="band rule"><div class="wrap">
     <h2>Favourites</h2>
     <div class="favs">
-      <div><h3>Artists</h3>${S.fav.a.filter(aid => S.artists[aid]).map(aid => `<a class="frow" href="#artist/${aid}">${initial(S.artists[aid].name)}<span><b>${esc(S.artists[aid].name)}</b><small>${pct(aid)}% complete</small></span></a>`).join('') || '<p class="mute">None yet. Tap the heart on an artist.</p>'}</div>
+      <div><h3>Artists</h3>${S.fav.a.filter(aid => S.artists[aid]).map(aid => `<a class="frow" href="#artist/${aid}">${avatar(S.artists[aid].pic, S.artists[aid].name)}<span><b>${esc(S.artists[aid].name)}</b><small>${pct(aid)}% complete</small></span></a>`).join('') || '<p class="mute">None yet. Tap the heart on an artist.</p>'}</div>
       <div><h3>Albums &amp; releases</h3><div class="fgrid">${S.fav.r.map(id => `<a href="#release/${id}">${cover(id, info(id)?.t)}<div style="margin-top:4px">${esc(info(id)?.t || '')}</div></a>`).join('')}</div>${S.fav.r.length ? '' : '<p class="mute">None yet. Tap the heart on a release.</p>'}</div>
       <div><h3>Songs</h3>${S.fav.s.filter(rid => S.songs[rid]).map(rid => { const s = S.songs[rid]; return `<a class="frow" href="#release/${s.rg}">${cover(s.rg, s.rgt)}<span><b>${esc(s.t)}</b><small>${esc(s.an)} · ${esc(s.rgt)}</small></span></a>`; }).join('') || '<p class="mute">None yet. Tap the heart next to a track.</p>'}</div>
     </div>
@@ -383,7 +393,7 @@ document.addEventListener('click', e => {
     let label = k === 'a' ? S.artists[v]?.name : k === 'r' ? info(v)?.t : null;
     commit(null, () => {
       if (k === 'r') remember(v);
-      if (k === 's') { const rg = location.hash.split('/')[1], r = KNOWN[rg], t = r?.tracks.find(x => x.rid === v); if (t) { S.songs[v] = {t:t.t, rg, rgt:r.t, an:r.an}; label = t.t; } }
+      if (k === 's') { const rg = location.hash.split('/')[1], r = KNOWN[rg], t = r?.tracks.find(x => x.rid === v); if (t) { S.songs[v] = {t:t.t, rg, rgt:r.t, c:r.c, an:r.an}; label = t.t; } }
       S.fav[k] = on ? [...S.fav[k], v] : S.fav[k].filter(x => x !== v);
       if (!on && k === 's') S.rot.s = S.rot.s.filter(x => x !== v);
     });
@@ -446,11 +456,11 @@ q.addEventListener('input', () => {
   if (s.length < 2) { res.classList.remove('on'); return; }
   st = setTimeout(async () => {
     showRes('<p class="mute">Searching…</p>');
-    const slow = setTimeout(() => { if (q.value.trim() === s && !res.querySelector('a')) showRes('<p class="mute">Still searching. MusicBrainz is busy right now, so this can take up to a minute.</p>'); }, 5000);
+    const slow = setTimeout(() => { if (q.value.trim() === s && !res.querySelector('a')) showRes('<p class="mute">Still searching…</p>'); }, 5000);
     try {
       const rows = (await search(s, 'artist')).slice(0, 5);
       if (q.value.trim() !== s) return;
-      showRes(rows.map(r => `<a href="#artist/${r.id}">${initial(r.name)}<span><b>${esc(r.name)}</b><small>${esc([r.type, r.area, r.disambiguation].filter(Boolean).join(' · '))}</small></span></a>`).join('')
+      showRes(rows.map(r => `<a href="#artist/${r.id}">${avatar(r.pic, r.name)}<span><b>${esc(r.name)}</b><small>Artist${r.fans ? ' · ' + fans(r.fans) : ''}</small></span></a>`).join('')
         + `<a class="more" href="#search/album/${encodeURIComponent(s)}">Albums and songs matching "${esc(s)}"</a>`);
     } catch (err) { if (q.value.trim() === s) showRes(`<p class="mute">${esc(err.message)}</p>`); }
     finally { clearTimeout(slow); }
@@ -475,7 +485,7 @@ document.addEventListener('click', e => { if (!e.target.closest('.search')) res.
 new MutationObserver(() => { for (const c of document.querySelectorAll('.stack td:not([data-l])')) { let i = 0, p = c; while ((p = p.previousElementSibling)) i += p.colSpan; c.dataset.l = c.closest('table').rows[0].cells[i]?.textContent || ''; } }).observe(document, {childList:true, subtree:true});
 
 /* ================= boot ================= */
-fetch('/api/state').then(r => r.json()).then(d => { if (d && d.v === 2) S = {...blank(), ...d}; })
+fetch('/api/state').then(r => r.json()).then(d => { if (d && d.v === 3) S = {...blank(), ...d}; })
   .catch(() => toast("Couldn't load your saved data. Is the Sleeve server running?", false))
   .finally(() => render(false));
 }
