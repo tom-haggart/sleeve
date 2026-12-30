@@ -505,6 +505,9 @@ function closeSearch() { clearTimeout(st); q.value = ''; res.classList.remove('o
 res.addEventListener('click', e => { if (e.target.closest('a')) setTimeout(closeSearch); });
 document.addEventListener('click', e => { if (!e.target.closest('.search')) res.classList.remove('on'); });
 
+/* logo spins like a record when clicked */
+document.querySelector('.logo').addEventListener('click', e => { const l = e.currentTarget; l.classList.remove('spin'); void l.offsetWidth; l.classList.add('spin'); });
+
 /* label stacked table cells on phones */
 new MutationObserver(() => { for (const c of document.querySelectorAll('.stack td:not([data-l])')) { let i = 0, p = c; while ((p = p.previousElementSibling)) i += p.colSpan; c.dataset.l = c.closest('table').rows[0].cells[i]?.textContent || ''; } }).observe(document, {childList:true, subtree:true});
 

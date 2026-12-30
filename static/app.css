@@ -296,3 +296,11 @@ img.av,img.rart{object-fit:cover;padding:0}
 img.cv,img.av,img.rart{opacity:0;transition:opacity .25s ease}
 img.cv.ld,img.av.ld,img.rart.ld{opacity:1}
 @media(prefers-reduced-motion:reduce){img.cv,img.av,img.rart{transition:none}}
+
+/* logo: the record nudges on hover and spins once when clicked */
+.logo i{transition:transform .35s cubic-bezier(.3,.7,.4,1)}
+.logo:hover i{transform:rotate(40deg)}
+.logo:active{transform:scale(.97)}
+.logo.spin i{animation:spin-record .7s cubic-bezier(.2,.8,.3,1)}
+@keyframes spin-record{from{transform:rotate(0)}to{transform:rotate(400deg)}}
+@media(prefers-reduced-motion:reduce){.logo i{transition:none}.logo:hover i{transform:none}.logo.spin i{animation:none}}
