@@ -106,7 +106,7 @@ class ServerTests(unittest.TestCase):
     def signed_in(self, email="me@example.com"):
         c = Client(self.base)
         c.req("/api/auth/signup", "POST", {"email": email, "password": PASSWORD})
-        c.req("/api/auth/verify", "POST", {"token": self.inbox.link(email, "verify")})
+        c.req("/api/auth/verify", "POST", {"token": self.inbox.link(email, "verify"), "password": PASSWORD})
         c.me()
         return c
 
@@ -117,11 +117,11 @@ class ServerTests(unittest.TestCase):
         self.assertEqual((code, body), (200, {"ok": True}))
         link = self.inbox.link("me@example.com", "verify")
         self.assertIsNotNone(link)
-        user = server.accounts.user_by_email("me@example.com")
-        self.assertTrue(user["pw_hash"].startswith("pbkdf2_sha256$600000$"))
-        self.assertNotIn(PASSWORD, user["pw_hash"])
-        self.assertFalse(user["verified"])
-        self.assertNotEqual(server.accounts.q("select token_hash from tokens")[0]["token_hash"], link)
+        self.assertIsNone(server.accounts.user_by_email("me@example.com"))  # no account until confirmed
+        pending = server.accounts.q("select * from pending")[0]
+        self.assertTrue(pending["pw_hash"].startswith("pbkdf2_sha256$600000$"))
+        self.assertNotIn(PASSWORD, pending["pw_hash"])
+        self.assertNotEqual(pending["token_hash"], link)
 
     def test_unverified_accounts_cannot_sign_in_until_the_link_is_used(self):
         c = Client(self.base)
@@ -130,16 +130,29 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(code, 403)
         self.assertTrue(body["unverified"])
         self.assertNotIn("sleeve_session", c.cookies)
-        self.assertEqual(c.req("/api/auth/verify", "POST", {"token": self.inbox.link("me@example.com", "verify")})[0], 200)
+        self.assertEqual(c.req("/api/auth/verify", "POST", {"token": self.inbox.link("me@example.com", "verify"), "password": PASSWORD})[0], 200)
         self.assertEqual(c.me()["user"]["email"], "me@example.com")
+
+    def test_someone_else_signing_up_with_your_email_cannot_take_over(self):
+        attacker, you = Client(self.base), Client(self.base)
+        attacker.req("/api/auth/signup", "POST", {"email": "me@example.com", "password": "attacker password 1"})
+        attackers_link = self.inbox.link("me@example.com", "verify")
+        you.req("/api/auth/signup", "POST", {"email": "me@example.com", "password": PASSWORD})
+        # you click the attacker's email by mistake: your password doesn't match it, nothing happens
+        self.assertEqual(you.req("/api/auth/verify", "POST", {"token": attackers_link, "password": PASSWORD})[0], 400)
+        self.assertEqual(server.accounts.count_users(), 0)
+        # your own link works, and the attacker's password is useless
+        self.assertEqual(you.req("/api/auth/verify", "POST", {"token": self.inbox.link("me@example.com", "verify"), "password": PASSWORD})[0], 200)
+        self.assertEqual(Client(self.base).req("/api/auth/login", "POST", {"email": "me@example.com", "password": "attacker password 1"})[0], 401)
+        self.assertEqual(attacker.req("/api/auth/verify", "POST", {"token": attackers_link, "password": "attacker password 1"})[0], 400)
 
     def test_verification_links_work_once(self):
         c = Client(self.base)
         c.req("/api/auth/signup", "POST", {"email": "me@example.com", "password": PASSWORD})
         token = self.inbox.link("me@example.com", "verify")
-        self.assertEqual(c.req("/api/auth/verify", "POST", {"token": token})[0], 200)
-        self.assertEqual(Client(self.base).req("/api/auth/verify", "POST", {"token": token})[0], 400)
-        self.assertEqual(c.req("/api/auth/verify", "POST", {"token": "made-up"})[0], 400)
+        self.assertEqual(c.req("/api/auth/verify", "POST", {"token": token, "password": PASSWORD})[0], 200)
+        self.assertEqual(Client(self.base).req("/api/auth/verify", "POST", {"token": token, "password": PASSWORD})[0], 400)
+        self.assertEqual(c.req("/api/auth/verify", "POST", {"token": "made-up", "password": PASSWORD})[0], 400)
 
     def test_signup_does_not_reveal_whether_an_email_is_registered(self):
         self.signed_in()
@@ -159,7 +172,7 @@ class ServerTests(unittest.TestCase):
     def test_session_cookie_is_httponly_samesite_and_stored_hashed(self):
         c = Client(self.base)
         c.req("/api/auth/signup", "POST", {"email": "me@example.com", "password": PASSWORD})
-        _, headers, _ = c.req("/api/auth/verify", "POST", {"token": self.inbox.link("me@example.com", "verify")})
+        _, headers, _ = c.req("/api/auth/verify", "POST", {"token": self.inbox.link("me@example.com", "verify"), "password": PASSWORD})
         self.assertIn("HttpOnly", headers["Set-Cookie"])
         self.assertIn("SameSite=Lax", headers["Set-Cookie"])
         token = c.cookies["sleeve_session"]
@@ -250,7 +263,7 @@ class ServerTests(unittest.TestCase):
         c.req("/api/state", "PUT", {"v": 3})
         self.assertEqual(c.req("/api/auth/delete", "POST", {"password": "wrong password!"})[0], 400)
         self.assertEqual(c.req("/api/auth/delete", "POST", {"password": PASSWORD})[0], 200)
-        for table in ("users", "user_state", "sessions", "tokens"):
+        for table in ("users", "user_state", "sessions", "tokens", "pending"):
             self.assertEqual(server.accounts.q(f"select count(*) n from {table}", one=True)["n"], 0, table)
 
     # ---------- headers and catalogue ----------

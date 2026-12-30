@@ -57,6 +57,12 @@ create table if not exists tokens (
   kind text not null,
   expires real not null
 );
+create table if not exists pending (
+  token_hash text primary key,
+  email text not null collate nocase,
+  pw_hash text not null,
+  expires real not null
+);
 create table if not exists user_state (
   user_id integer primary key references users(id) on delete cascade,
   body text not null,
@@ -262,8 +268,50 @@ class Accounts:
             self.db.commit()
         return row["user_id"] if row["expires"] >= time.time() else None
 
+    # sign-ups waiting for their email to be confirmed: no account exists until then
+    def create_pending(self, email, password=None, pw_hash=None):
+        token = new_token()
+        self.q("insert into pending values (?, ?, ?, ?)",
+               (sha256(token), normalize_email(email), pw_hash or hash_password(password), time.time() + VERIFY_HOURS * 3600))
+        return token
+
+    def latest_pending(self, email):
+        return self.q("select * from pending where email = ? and expires >= ? order by expires desc limit 1",
+                      (normalize_email(email), time.time()), one=True)
+
+    def pending_matching(self, email, password):
+        rows = self.q("select * from pending where email = ? and expires >= ?", (normalize_email(email), time.time()))
+        return next((r for r in rows if verify_password(password, r["pw_hash"])), None)
+
+    def confirm_pending(self, token, password):
+        """('ok', user_id) | ('mismatch', None) | ('bad', None) | ('exists', None).
+
+        The password must be the one chosen at that sign-up, so a link from someone else's
+        sign-up attempt with your email can never create an account with their password.
+        """
+        if not isinstance(token, str) or len(token) > 100 or not isinstance(password, str) or len(password) > MAX_PASSWORD:
+            return "bad", None
+        row = self.q("select * from pending where token_hash = ?", (sha256(token),), one=True)
+        if not row or row["expires"] < time.time():
+            verify_password(password or "", _DUMMY_HASH)
+            return "bad", None
+        if not verify_password(password, row["pw_hash"]):
+            return "mismatch", None
+        email = row["email"]
+        with self.lock:
+            self.db.execute("delete from pending where email = ?", (email,))
+            self.db.commit()
+        if self.user_by_email(email):
+            return "exists", None
+        with self.lock:
+            cur = self.db.execute("insert into users (email, pw_hash, verified, created) values (?, ?, 1, ?)",
+                                  (email, row["pw_hash"], time.time()))
+            self.db.commit()
+        return "ok", cur.lastrowid
+
     def purge_expired(self):
         now = time.time()
+        self.q("delete from pending where expires < ?", (now,))
         self.q("delete from sessions where expires < ?", (now,))
         self.q("delete from tokens where expires < ?", (now,))
 

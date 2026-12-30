@@ -403,7 +403,10 @@ function vAuth(v, a) {
     <form data-auth="reset" data-token="${esc(a || '')}" novalidate>${field('pw', 'New password', 'password', 'new-password', 'minlength="10" maxlength="256" aria-describedby="pwh"')}
     <p class="hint" id="pwh">At least 10 characters.</p>${field('pw2', 'Type it again', 'password', 'new-password', 'maxlength="256"')}
     <button class="btn dark wide" type="submit">Save password and sign in</button></form>`);
-  if (v === 'verify') { verifyLink(a); return authShell('Confirming your email…', '', '<div class="loading"><i></i>One moment</div>'); }
+  if (v === 'verify') return authShell('Confirm your email', 'Enter the password you chose when you signed up. This proves the link is yours.', `
+    <form data-auth="verify" data-token="${esc(a || '')}" novalidate>${field('pw', 'Password', 'password', 'current-password', 'maxlength="256"')}
+    <button class="btn dark wide" type="submit">Confirm and sign in</button></form>
+    <p class="alt">Link not working? <a href="#signup">Sign up again</a></p>`);
   const note = NOTES[a];
   return authShell('Sign in', note ? esc(note) : 'Welcome back.', `${googleBtn()}
     <form data-auth="signin" novalidate>${field('em', 'Email', 'email', 'username', 'inputmode="email" maxlength="254"')}
@@ -421,11 +424,6 @@ async function signedIn(msg) {
   await boot();
   if (msg) toast(msg, false);
 }
-async function verifyLink(token) {
-  history.replaceState(null, '', '#verify');  // keep the token out of history
-  try { await api('auth/verify', {token}); await signedIn('Email confirmed. Welcome to Sleeve.'); }
-  catch (e) { $('app').innerHTML = authShell('That link didn\'t work', esc(e.message), '<p class="alt"><a class="btn dark wide" href="#signin">Go to sign in</a></p>'); }
-}
 
 document.addEventListener('submit', async e => {
   const f = e.target.closest('form[data-auth]');
@@ -442,11 +440,12 @@ document.addEventListener('submit', async e => {
     if (kind === 'signin') { await api('auth/login', {email:val('em'), password:val('pw')}); await signedIn(); }
     else if (kind === 'signup') { pendingEmail = val('em').trim(); await api('auth/signup', {email:pendingEmail, password:val('pw')}); location.hash = 'check'; }
     else if (kind === 'forgot') { await api('auth/forgot', {email:val('em')}); $('app').innerHTML = authShell('Check your email', `If there's a Sleeve account for <b>${esc(val('em'))}</b>, we've sent it a reset link. It works once and expires in 1 hour.`, mailNote() + '<p class="alt"><a href="#signin">Back to sign in</a></p>'); }
+    else if (kind === 'verify') { await api('auth/verify', {token:f.dataset.token, password:val('pw')}); await signedIn('Email confirmed. Welcome to Sleeve.'); }
     else if (kind === 'reset') { await api('auth/reset', {token:f.dataset.token, password:val('pw')}); await signedIn('Password changed. You\'re signed in.'); }
   } catch (err) {
     if (err.body?.unverified) { pendingEmail = val('em').trim(); location.hash = 'check'; return; }
     authError(err.message);
-    if (kind === 'signin') { const p = f.querySelector('#pw'); p.value = ''; p.focus(); }
+    if (kind === 'signin' || kind === 'verify') { const p = f.querySelector('#pw'); p.value = ''; p.focus(); }
   } finally { if (btn.isConnected) btn.disabled = false; }
 }, true);
 
@@ -664,7 +663,6 @@ async function boot() {
     catch (e) { toast("Couldn't load your saved data: " + e.message, false); }
   }
   const [v] = (location.hash.slice(1) || 'home').split('/');
-  if (v === 'verify' || v === 'reset') return render(false);  // these use their link first
   render(false);
 }
 boot();

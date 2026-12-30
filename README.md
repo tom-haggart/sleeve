@@ -19,7 +19,8 @@ gets any logs saved before accounts existed.
 
 ## Accounts and security
 
-- Sign up with email and password, confirm your email from a one-time link, then sign in.
+- Sign up with email and password, then confirm your email from a one-time link by entering the
+  password you chose. No account exists until then, so nobody can claim your email first.
   Forgotten passwords are reset by email. You can change your password, sign out everywhere
   or delete your account from your profile.
 - **Passwords** are hashed with PBKDF2-SHA256 (600,000 iterations, random salt per password)

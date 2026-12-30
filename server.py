@@ -47,13 +47,13 @@ def load_env(path):
 
 load_env(os.path.join(ROOT, ".env"))
 
-from auth import (RESET_HOURS, VERIFY_HOURS, Accounts, Mailer, RateLimiter, email_html,  # noqa: E402
+from auth import (RESET_HOURS, Accounts, Mailer, RateLimiter, email_html,  # noqa: E402
                   normalize_email, password_problem, valid_email, verify_password)
 from deezer import ApiError, Deezer  # noqa: E402
 from google_oauth import Google, GoogleError  # noqa: E402
 
 PORT = int(os.environ.get("PORT", "8000"))
-BASE_URL = (os.environ.get("SLEEVE_URL") or f"http://127.0.0.1:{PORT}").rstrip("/")
+BASE_URL = (os.environ.get("SLEEVE_URL") or f"http://localhost:{PORT}").rstrip("/")
 HTTPS = BASE_URL.startswith("https://")
 STATIC = os.path.join(ROOT, "static")
 DATA = os.environ.get("SLEEVE_DATA") or os.path.join(ROOT, "data")  # override to keep test data separate
@@ -285,11 +285,8 @@ class Handler(BaseHTTPRequestHandler):
         problem = password_problem(password, email)
         if problem:
             return self.fail(400, problem)
-        user = accounts.user_by_email(email)
-        if not user:
-            send_verification(accounts.create_user(email, password), email)
-        elif not user["verified"]:
-            send_verification(user["id"], email)  # never change an unverified account's password here
+        if not accounts.user_by_email(email):
+            send_verification(email, password=password)
         elif limits["email_send"].allow(email):
             link = f"{BASE_URL}/#forgot"
             mailer.send(email, "Someone tried to create a Sleeve account with your email",
@@ -301,10 +298,14 @@ class Handler(BaseHTTPRequestHandler):
         return self.send_json({"ok": True})
 
     def auth_verify(self, body):
-        uid = accounts.use_token(body.get("token"), "verify")
-        if not uid or not accounts.user_by_id(uid):
-            return self.fail(400, "This link has expired or has already been used. Sign in to get a new one.")
-        accounts.mark_verified(uid)
+        result, uid = accounts.confirm_pending(body.get("token"), body.get("password"))
+        if result == "mismatch":
+            return self.fail(400, "That isn't the password you chose when you signed up with this link. "
+                                  "Try again, or sign up again for a new link.")
+        if result == "exists":
+            return self.fail(400, "This email is already confirmed. Sign in instead.")
+        if result != "ok":
+            return self.fail(400, "This link has expired or has already been used. Sign up again for a new one.")
         self.start_session(uid)
         return self.send_json({"ok": True})
 
@@ -316,17 +317,19 @@ class Handler(BaseHTTPRequestHandler):
             return self.fail(429, "Too many attempts for this account. Wait 15 minutes or reset your password.")
         user = accounts.check_login(email, password)
         if not user:
+            pending = accounts.pending_matching(email, password)
+            if pending:
+                send_verification(email, pw_hash=pending["pw_hash"])
+                return self.fail(403, "Confirm your email first. We've sent you a new link.", unverified=True)
             return self.fail(401, "Email or password is incorrect.")
-        if not user["verified"]:
-            send_verification(user["id"], user["email"])
-            return self.fail(403, "Verify your email first. We've sent you a new link.", unverified=True)
         self.start_session(user["id"])
         return self.send_json({"ok": True})
 
     def auth_resend(self, body):
-        user = accounts.user_by_email(normalize_email(body.get("email")))
-        if user and not user["verified"]:
-            send_verification(user["id"], user["email"])
+        email = normalize_email(body.get("email"))
+        pending = accounts.latest_pending(email) if valid_email(email) and not accounts.user_by_email(email) else None
+        if pending:
+            send_verification(email, pw_hash=pending["pw_hash"])
         return self.send_json({"ok": True})
 
     def auth_forgot(self, body):
@@ -408,10 +411,6 @@ class Handler(BaseHTTPRequestHandler):
             if user and user["google_sub"] and user["google_sub"] != sub:
                 return self.redirect("/#signin/google-error")
             if user:
-                if not user["verified"]:
-                    # Someone may have registered this email without owning it: drop their password.
-                    accounts.set_password(user["id"], None)
-                    accounts.end_all_sessions(user["id"])
                 accounts.link_google(user["id"], sub)
                 uid = user["id"]
             else:
@@ -441,14 +440,15 @@ def public_user(user):
             "google": bool(user["google_sub"]), "password": bool(user["pw_hash"])}
 
 
-def send_verification(uid, email):
+def send_verification(email, password=None, pw_hash=None):
     if not limits["email_send"].allow(email):
         return
-    token = accounts.create_token(uid, "verify", VERIFY_HOURS)
+    token = accounts.create_pending(email, password, pw_hash)
     link = f"{BASE_URL}/#verify/{token}"
     mailer.send(email, "Confirm your email for Sleeve",
-                f"Welcome to Sleeve. Confirm your email with this link (it works once, for 24 hours):\n\n{link}\n\n"
-                "If you didn't sign up, ignore this email and no account will be activated.",
+                f"Welcome to Sleeve. Confirm your email with this link (it works once, for 24 hours). "
+                f"You'll be asked for the password you chose:\n\n{link}\n\n"
+                "If you didn't sign up, ignore this email and no account will be created.",
                 email_html("Confirm your email", "Welcome to Sleeve. Confirm your email to start logging.",
                            "Confirm email", link))
 
