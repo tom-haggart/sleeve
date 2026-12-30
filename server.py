@@ -4,8 +4,8 @@
 
 API
     GET /api/search?q=...&type=artist|album|song
-    GET /api/artist/<mbid>       artist details and discography
-    GET /api/release/<mbid>      a release group with its tracklist
+    GET /api/artist/<id>         artist details and discography (Deezer ids)
+    GET /api/release/<id>        an album, EP or single with its tracklist
     GET /api/state               your saved logs, ratings, lists...
     PUT /api/state               save them (JSON body)
 
@@ -20,16 +20,16 @@ import urllib.error
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from mb import MusicBrainz
+from deezer import ApiError, Deezer
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 STATIC = os.path.join(ROOT, "static")
 DATA = os.path.join(ROOT, "data")
 STATE = os.path.join(DATA, "state.json")
-MBID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+ID = re.compile(r"^[0-9]{1,15}$")
 MAX_STATE = 5 * 1024 * 1024
 
-mbz = MusicBrainz(os.path.join(DATA, "mb-cache.sqlite"))
+dz = Deezer(os.path.join(DATA, "deezer-cache.sqlite"))
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -57,9 +57,9 @@ class Handler(BaseHTTPRequestHandler):
                 kind = (qs.get("type") or ["artist"])[0]
                 if not q or kind not in ("artist", "album", "song"):
                     return self.send_json([])
-                return self.send_json(mbz.search(q, kind))
-            if len(parts) == 3 and parts[1] in ("artist", "release") and MBID.match(parts[2]):
-                fn = mbz.artist if parts[1] == "artist" else mbz.release_group
+                return self.send_json(dz.search(q, kind))
+            if len(parts) == 3 and parts[1] in ("artist", "release") and ID.match(parts[2]):
+                fn = dz.artist if parts[1] == "artist" else dz.release
                 return self.send_json(fn(parts[2]))
             if parts == ["api", "state"]:
                 if not os.path.exists(STATE):
@@ -67,11 +67,10 @@ class Handler(BaseHTTPRequestHandler):
                 with open(STATE, encoding="utf-8") as f:
                     return self.send_json(json.load(f))
             return self.send_json({"error": "Not found"}, 404)
-        except urllib.error.HTTPError as e:
-            msg = "Not found on MusicBrainz" if e.code == 404 else "MusicBrainz is busy, try again in a moment"
-            return self.send_json({"error": msg}, 404 if e.code == 404 else 503)
+        except ApiError as e:
+            return self.send_json({"error": f"Deezer couldn't find that ({e})"}, 404)
         except (urllib.error.URLError, TimeoutError, OSError):
-            return self.send_json({"error": "Couldn't reach MusicBrainz. Check your internet connection."}, 503)
+            return self.send_json({"error": "Couldn't reach Deezer. Check your internet connection."}, 503)
 
     def do_PUT(self):
         if self.path != "/api/state":
