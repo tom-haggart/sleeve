@@ -248,6 +248,15 @@ async function vRelease(id, tok) {
         <button class="btn${e.l ? ' on' : ''}" data-act="log" data-id="${id}" aria-pressed="${!!e.l}">${e.l ? CHECK + ' Listened' : PLUS + ' Log as listened'}</button>
         ${stars(e.r || 0, id)}
         ${heart('r', id, r.t)}
+        <details class="listpick">
+          <summary class="btn">${PLUS} ${(() => { const n = S.lists.filter(l => l.items.includes(id)).length; return n ? `In ${n} list${n > 1 ? 's' : ''}` : 'Add to list'; })()}</summary>
+          <div class="lpanel">
+            <label class="l" for="addl">Add to a list</label>
+            <div class="inline"><select id="addl">${S.lists.map(l => `<option value="${esc(l.id)}">${esc(l.name)}${l.items.includes(id) ? ' (added)' : ''}</option>`).join('')}<option value="__new">＋ New list…</option></select>
+            <button class="btn dark" data-act="addto" data-id="${id}" type="button">Add</button></div>
+            <input id="newl" type="text" maxlength="80" placeholder="Name your new list" aria-label="New list name"${S.lists.length ? ' hidden' : ''}>
+          </div>
+        </details>
         <button class="btn" disabled title="Coming later">▶ Preview snippet</button>
       </div>
       <label class="l" for="rev">Your review</label>
@@ -259,10 +268,6 @@ async function vRelease(id, tok) {
       </div>
       <div class="inline">
         <div><label class="l" for="dt" style="margin-top:8px">Date listened</label><input id="dt" type="date" data-id="${id}" value="${esc(e.d || '')}" max="${today()}"></div>
-        <div><label class="l" for="addl" style="margin-top:8px">Add to a list</label>
-          <div class="inline"><select id="addl">${S.lists.map(l => `<option value="${esc(l.id)}">${esc(l.name)}${l.items.includes(id) ? ' (added)' : ''}</option>`).join('')}<option value="__new">＋ New list…</option></select>
-          <button class="btn" data-act="addto" data-id="${id}" type="button">Add</button></div>
-          <input id="newl" type="text" maxlength="80" placeholder="Name your new list" aria-label="New list name"${S.lists.length ? ' hidden' : ''}></div>
       </div>
     </div>
   </div></section>
