@@ -343,7 +343,7 @@ body.signed-out header.top, body.signed-out footer{display:none}
 .artist-hero .back:hover{background:rgba(0,0,0,.55)}
 @media(prefers-reduced-motion:reduce){.back,.back svg{transition:none}.back:hover svg{transform:none}}
 
-/* ---------- Rotation from Last.fm ---------- */
+/* ---------- Rotation from ListenBrainz ---------- */
 .head2 .src svg,.cmark svg{width:16px;height:16px;vertical-align:-3px;margin-right:4px}
 .linkbtn{background:none;border:0;padding:0 2px;font:inherit;text-decoration:underline;cursor:pointer;color:inherit}
 .connect{display:flex;gap:18px;align-items:flex-start;border:1.5px solid var(--line);padding:clamp(18px,3vw,28px);margin-top:18px;box-shadow:6px 6px 0 var(--ink);max-width:720px}
@@ -353,6 +353,9 @@ body.signed-out header.top, body.signed-out footer{display:none}
 .cmark svg{width:44px;height:44px;margin:0}
 .manual{margin-top:28px}
 .rsongs .srow{display:flex;gap:12px;align-items:center;border:1.5px solid var(--line);padding:8px;height:100%}
+.lbform{margin:0}
+.lbrow{display:flex;gap:8px;max-width:420px}
+.lbrow input{flex:1;min-width:0}
 @media(max-width:560px){.connect{flex-direction:column}}
 details.manual>summary{font-weight:600;cursor:pointer;min-height:32px;margin-top:4px}
 

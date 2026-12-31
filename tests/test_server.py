@@ -320,58 +320,57 @@ class ServerTests(ServerBase):
                     os.remove(p)
 
 
-class LastfmServerTests(ServerBase):
-    """Connecting Last.fm through the real server, with Last.fm itself faked."""
+class ListenBrainzServerTests(ServerBase):
+    """Connecting ListenBrainz through the real server, with ListenBrainz itself faked."""
 
     def setUp(self):
         super().setUp()
-        import lastfm
-        from tests.test_lastfm import ENV, FakeLastfm
-        server.lastfm = lastfm.Lastfm(self.base, env=ENV, fetch=FakeLastfm())
+        import listenbrainz
+        from tests.test_listenbrainz import NOW, FakeListenBrainz
+        server.listenbrainz = listenbrainz.ListenBrainz(fetch=FakeListenBrainz(), clock=lambda: NOW)
         server.enrich = lambda kind, item: item
 
-    def connect(self, c):
-        code, h, _ = c.req("/auth/lastfm/start")
-        state = c.cookies["sleeve_lastfm"]
-        self.assertIn("last.fm/api/auth", h["Location"])
-        return c.req(f"/auth/lastfm/callback?state={state}&token=t")
+    def connect(self, c, name="tomlistens"):
+        c.me()
+        return c.req("/api/listenbrainz/connect", "POST", {"username": name})
 
     def test_rotation_before_and_after_connecting(self):
         c = self.signed_in()
-        self.assertEqual(c.req("/api/rotation")[2], {"connected": False, "enabled": True})
-        code, h, _ = self.connect(c)
-        self.assertEqual((code, h["Location"]), (302, "/#profile/lastfm-connected"))
-        self.assertEqual(c.me()["user"]["lastfm"], "tomlistens")
+        self.assertEqual(c.req("/api/rotation")[2], {"connected": False})
+        code, _, body = self.connect(c, " https://listenbrainz.org/user/tomlistens/ ")
+        self.assertEqual((code, body["username"]), (200, "tomlistens"))
+        self.assertEqual(c.me()["user"]["listenbrainz"], "tomlistens")
         rot = c.req("/api/rotation")[2]
         self.assertTrue(rot["connected"])
-        self.assertEqual(len(rot["artists"]), 3)
+        self.assertEqual(rot["artists"][0]["name"], "Radiohead")
         self.assertEqual(len(rot["songs"]), 3)
 
-    def test_callback_without_matching_state_is_refused(self):
+    def test_unknown_or_bad_usernames_are_refused(self):
         c = self.signed_in()
-        c.req("/auth/lastfm/start")
-        code, h, _ = c.req("/auth/lastfm/callback?state=forged&token=t")
-        self.assertEqual(h["Location"], "/#profile/lastfm-error")
-        self.assertIsNone(c.me()["user"]["lastfm"])
+        self.assertEqual(self.connect(c, "nobody")[0], 400)
+        self.assertEqual(self.connect(c, "")[0], 400)
+        self.assertEqual(self.connect(c, "../../admin")[0], 400)
+        self.assertIsNone(c.me()["user"]["listenbrainz"])
 
-    def test_connecting_needs_to_be_signed_in(self):
-        self.assertEqual(Client(self.base).req("/auth/lastfm/start")[1]["Location"], "/#signin")
+    def test_connecting_needs_sign_in_and_csrf(self):
+        self.assertEqual(Client(self.base).req("/api/listenbrainz/connect", "POST", {"username": "tomlistens"})[0], 401)
         self.assertEqual(Client(self.base).req("/api/rotation")[0], 401)
+        c = self.signed_in()
+        c.me()
+        self.assertEqual(c.req("/api/listenbrainz/connect", "POST", {"username": "tomlistens"}, csrf=False)[0], 403)
 
     def test_disconnect_needs_csrf_and_works(self):
         c = self.signed_in()
         self.connect(c)
-        c.me()
-        self.assertEqual(c.req("/api/lastfm/disconnect", "POST", {}, csrf=False)[0], 403)
-        self.assertEqual(c.req("/api/lastfm/disconnect", "POST", {})[0], 200)
-        self.assertIsNone(c.me()["user"]["lastfm"])
+        self.assertEqual(c.req("/api/listenbrainz/disconnect", "POST", {}, csrf=False)[0], 403)
+        self.assertEqual(c.req("/api/listenbrainz/disconnect", "POST", {})[0], 200)
+        self.assertIsNone(c.me()["user"]["listenbrainz"])
 
-    def test_deleting_an_account_removes_the_lastfm_link(self):
+    def test_deleting_an_account_removes_the_link(self):
         c = self.signed_in()
         self.connect(c)
-        c.me()
         c.req("/api/auth/delete", "POST", {"password": PASSWORD})
-        self.assertEqual(server.accounts.q("select count(*) n from lastfm", one=True)["n"], 0)
+        self.assertEqual(server.accounts.q("select count(*) n from listenbrainz", one=True)["n"], 0)
 
 
 class GoogleTests(unittest.TestCase):

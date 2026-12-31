@@ -63,10 +63,10 @@ create table if not exists pending (
   pw_hash text not null,
   expires real not null
 );
-create table if not exists lastfm (
+drop table if exists lastfm;
+create table if not exists listenbrainz (
   user_id integer primary key references users(id) on delete cascade,
   username text not null,
-  session_key text not null,
   linked real not null
 );
 create table if not exists user_state (
@@ -321,16 +321,16 @@ class Accounts:
         self.q("delete from sessions where expires < ?", (now,))
         self.q("delete from tokens where expires < ?", (now,))
 
-    # Last.fm connection
-    def set_lastfm(self, uid, username, session_key):
-        self.q("insert into lastfm values (?, ?, ?, ?) on conflict(user_id) do update set username = excluded.username, "
-               "session_key = excluded.session_key, linked = excluded.linked", (uid, username, session_key, time.time()))
+    # ListenBrainz connection
+    def set_listenbrainz(self, uid, username):
+        self.q("insert into listenbrainz values (?, ?, ?) on conflict(user_id) do update set username = excluded.username, "
+               "linked = excluded.linked", (uid, username, time.time()))
 
-    def get_lastfm(self, uid):
-        return self.q("select username, linked from lastfm where user_id = ?", (uid,), one=True)
+    def get_listenbrainz(self, uid):
+        return self.q("select username, linked from listenbrainz where user_id = ?", (uid,), one=True)
 
-    def clear_lastfm(self, uid):
-        self.q("delete from lastfm where user_id = ?", (uid,))
+    def clear_listenbrainz(self, uid):
+        self.q("delete from listenbrainz where user_id = ?", (uid,))
 
     # each user's saved data
     def get_state(self, uid):
