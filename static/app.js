@@ -360,33 +360,113 @@ function vDiary() {
 
 function vLists() {
   return `<section class="band"><div class="wrap">
-    <h1>Lists</h1><p class="lede">Rank, collect and share releases.</p>
+    <h1>Lists</h1><p class="lede">Rank, collect and share albums, EPs and songs.</p>
     <form class="newlist" id="nl">
       <div><label for="ln">List name</label><input id="ln" type="text" required placeholder="Albums for a long drive"></div>
       <div><label for="ld">Description</label><input id="ld" type="text" placeholder="Optional"></div>
       <button class="btn dark" type="submit">Create list</button>
     </form>
     ${S.lists.length ? `<div class="lists">${S.lists.map(l => `<a class="lcard" href="#list/${esc(l.id)}">
-      <div class="quad">${[0,1,2,3].map(i => l.items[i] ? cover(l.items[i], info(l.items[i])?.t) : '<div class="ph"></div>').join('')}</div>
-      <h3>${esc(l.name)}</h3><p>${l.items.length} release${l.items.length === 1 ? '' : 's'}${l.desc ? ' · ' + esc(l.desc) : ''}</p></a>`).join('')}</div>` : '<div class="empty" style="margin-top:20px">No lists yet. Create one above, then add releases from any album page.</div>'}
+      <div class="quad">${[0,1,2,3].map(i => l.items[i] ? itemInfo(l.items[i]).cov : '<div class="ph"></div>').join('')}</div>
+      <h3>${esc(l.name)}</h3><p>${itemCount(l.items.length)}${l.desc ? ' · ' + esc(l.desc) : ''}</p></a>`).join('')}</div>` : '<div class="empty" style="margin-top:20px">No lists yet. Create one above, then search for albums and songs to add.</div>'}
   </div></section>`;
 }
-const shareText = l => `${l.name}${l.desc ? '\n' + l.desc : ''}\n\n` + l.items.map((id, i) => { const m = info(id); return m ? `${i+1}. ${m.t} — ${m.an}${m.y ? ' (' + m.y + ')' : ''}` : ''; }).join('\n');
+/* List items are release ids, or "s:<track id>" for songs (details kept in S.songs). */
+const isSongItem = x => x.startsWith('s:');
+function itemInfo(x) {
+  if (isSongItem(x)) {
+    const rid = x.slice(2), s = S.songs[rid] || {t:'Unknown song', an:''};
+    return {song:true, rid, t:s.t, an:s.an, sub:`Song · ${s.an}${s.rgt ? ' · ' + s.rgt : ''}`, href:s.rg ? `#release/${s.rg}` : '', cov:cover(s.rg || rid, s.rgt || s.t)};
+  }
+  const m = info(x) || {t:'Unknown release', an:''};
+  return {song:false, t:m.t, an:m.an, sub:`${m.k ? m.k + ' · ' : ''}${m.an}${m.y ? ' · ' + m.y : ''}`, href:`#release/${x}`, cov:cover(x, m.t), y:m.y, r:S.log[x]?.r};
+}
+const itemCount = n => `${n} item${n === 1 ? '' : 's'}`;
+const shareText = l => `${l.name}${l.desc ? '\n' + l.desc : ''}\n\n` + l.items.map((x, i) => { const m = itemInfo(x); return `${i+1}. ${m.t} — ${m.an}${m.y ? ' (' + m.y + ')' : ''}${m.song ? ' [song]' : ''}`; }).join('\n');
 function vList(l) {
-  const opts = Object.entries(S.meta).filter(([id]) => !l.items.includes(id)).sort((a, b) => (a[1].an + a[1].t).localeCompare(b[1].an + b[1].t));
   return `<section class="band"><div class="wrap">
     <a class="crumb" href="#lists">All lists</a>
     <h1 style="margin-top:12px">${esc(l.name)}</h1>${l.desc ? `<p class="lede">${esc(l.desc)}</p>` : '<p></p>'}
     <div class="actions"><button class="btn dark" data-act="copy" data-id="${esc(l.id)}">Copy list to share</button><button class="btn" data-act="dellist" data-id="${esc(l.id)}">Delete list</button></div>
-    <ol class="litems">${l.items.map((id, i) => { const m = info(id) || {t:'Unknown release', an:''}; return `<li>${cover(id, m.t)}
-      <div class="nm"><a href="#release/${id}">${esc(m.t)}</a><small>${esc(m.an)}${m.y ? ' · ' + m.y : ''} ${mini(S.log[id]?.r)}</small></div>
-      <button class="tick" data-act="up" data-id="${esc(l.id)}" data-i="${i}" aria-label="Move up" ${i ? '' : 'disabled'}>↑</button>
+    <div class="ladd">
+      <label class="l" for="lsearch">Add to this list</label>
+      <input id="lsearch" type="search" data-id="${esc(l.id)}" placeholder="Search albums, EPs and songs" autocomplete="off" maxlength="100" value="${esc(LSEARCH.q)}">
+      <div id="lres" aria-live="polite">${lresHTML(l)}</div>
+    </div>
+    ${l.items.length ? `<p class="hint">Drag <span aria-hidden="true">⠿</span> to reorder, or focus it and use the arrow keys.</p>` : ''}
+    <ol class="litems" data-list="${esc(l.id)}">${l.items.map((x, i) => { const m = itemInfo(x); return `<li data-i="${i}">
+      <button class="grip" type="button" data-grip="${i}" aria-label="Move ${esc(m.t)}: use arrow keys">${GRIP}</button>
+      ${m.href ? `<a href="${m.href}" tabindex="-1" aria-hidden="true">${m.cov}</a>` : m.cov}
+      <div class="nm">${m.href ? `<a href="${m.href}">${esc(m.t)}</a>` : `<b>${esc(m.t)}</b>`}<small>${esc(m.sub)} ${mini(m.r)}</small></div>
+      ${m.song ? playBtn(m.rid, m.t) : ''}
       <button class="tick" data-act="rm" data-id="${esc(l.id)}" data-i="${i}" aria-label="Remove ${esc(m.t)}">✕</button></li>`; }).join('')}</ol>
-    ${l.items.length ? '' : '<div class="empty">Empty list. Add releases below or from any album page.</div>'}
-    ${opts.length ? `<div class="inline" style="margin-top:20px"><select id="addr" aria-label="Release to add">${opts.map(([id, m]) => `<option value="${id}">${esc(m.an)} — ${esc(m.t)}</option>`).join('')}</select><button class="btn" data-act="additem" data-id="${esc(l.id)}">Add release</button></div><p class="hint">Shows releases you've logged or favourited.</p>` : ''}
-    <div class="share" id="sharebox">${esc(shareText(l))}</div>
+    ${l.items.length ? '' : '<div class="empty">Empty list. Search above to add albums, EPs and songs.</div>'}
+    ${l.items.length ? `<div class="share" id="sharebox">${esc(shareText(l))}</div>` : ''}
   </div></section>`;
 }
+const GRIP = '<svg viewBox="0 0 24 24" aria-hidden="true"><g fill="currentColor"><circle cx="9" cy="6" r="1.6"/><circle cx="15" cy="6" r="1.6"/><circle cx="9" cy="12" r="1.6"/><circle cx="15" cy="12" r="1.6"/><circle cx="9" cy="18" r="1.6"/><circle cx="15" cy="18" r="1.6"/></g></svg>';
+
+/* search to add, on a list page */
+const LSEARCH = {q:'', albums:[], songs:[], busy:false, err:''};
+let lsTimer = 0, lsTok = 0;
+function lresHTML(l) {
+  if (!LSEARCH.q.trim()) return '';
+  if (LSEARCH.err) return `<p class="hint">${esc(LSEARCH.err)}</p>`;
+  if (LSEARCH.busy && !LSEARCH.albums.length && !LSEARCH.songs.length) return '<p class="hint">Searching…</p>';
+  const row = (key, inList, cov, t, sub) => `<li>${cov}<span><b>${esc(t)}</b><small>${esc(sub)}</small></span>
+    <button class="btn${inList ? ' on' : ''}" data-act="ladd" data-key="${esc(key)}" type="button"${inList ? ' disabled' : ''}>${inList ? CHECK + ' Added' : PLUS + ' Add'}</button></li>`;
+  const albums = LSEARCH.albums.slice(0, 5).map(r => row('r:' + r.id, l.items.includes(r.id), cover(r.id, r.t), r.t, `${r.k} · ${r.an}`)).join('');
+  const songs = LSEARCH.songs.slice(0, 5).map(r => row('s:' + r.rid, l.items.includes('s:' + r.rid), cover(r.rg, r.rgt), r.t, `Song · ${r.an} · ${r.rgt}`)).join('');
+  if (!albums && !songs) return '<p class="hint">No matches. Try a different spelling.</p>';
+  return `${albums ? `<h3 class="lrh">Albums &amp; EPs</h3><ul class="lres">${albums}</ul>` : ''}${songs ? `<h3 class="lrh">Songs</h3><ul class="lres">${songs}</ul>` : ''}`;
+}
+function redrawLres() { const box = $('lres'), l = S.lists.find(x => x.id === $('lsearch')?.dataset.id); if (box && l) box.innerHTML = lresHTML(l); }
+function listSearch(q) {
+  LSEARCH.q = q; LSEARCH.err = ''; clearTimeout(lsTimer);
+  if (!q.trim()) { LSEARCH.albums = LSEARCH.songs = []; return redrawLres(); }
+  LSEARCH.busy = true; redrawLres();
+  const tok = ++lsTok;
+  lsTimer = setTimeout(async () => {
+    try {
+      const [albums, songs] = await Promise.all([search(q.trim(), 'album'), search(q.trim(), 'song')]);
+      if (tok !== lsTok) return;
+      seen(albums, 'album'); seen(songs, 'song');
+      Object.assign(LSEARCH, {albums, songs, busy:false});
+    } catch (e) { if (tok === lsTok) Object.assign(LSEARCH, {busy:false, err:"Couldn't search right now. Try again in a moment."}); }
+    redrawLres();
+  }, 250);
+}
+function moveItem(listId, from, to) {
+  const l = S.lists.find(x => x.id === listId); if (!l || from === to || to < 0 || to >= l.items.length) return false;
+  commit(null, () => { const [x] = l.items.splice(from, 1); l.items.splice(to, 0, x); });
+  return true;
+}
+/* drag to reorder (mouse, touch and pen) */
+document.addEventListener('pointerdown', e => {
+  const g = e.target.closest('[data-grip]'); if (!g || e.button > 0) return;
+  e.preventDefault();
+  const li = g.closest('li'), ol = li.parentElement, from = [...ol.children].indexOf(li);
+  li.classList.add('dragging'); document.body.classList.add('is-dragging');
+  const move = ev => {
+    const y = ev.clientY;
+    const before = [...ol.children].find(x => x !== li && y < x.getBoundingClientRect().top + x.offsetHeight / 2) || null;
+    if (before !== li.nextSibling) ol.insertBefore(li, before);
+    if (y < 60) scrollBy(0, -12); else if (y > innerHeight - 60) scrollBy(0, 12);
+  };
+  const end = () => {
+    document.removeEventListener('pointermove', move); document.removeEventListener('pointerup', end); document.removeEventListener('pointercancel', end);
+    li.classList.remove('dragging'); document.body.classList.remove('is-dragging');
+    const to = [...ol.children].indexOf(li);
+    if (to !== from) { moveItem(ol.dataset.list, from, to); toast('List reordered'); }
+  };
+  document.addEventListener('pointermove', move); document.addEventListener('pointerup', end); document.addEventListener('pointercancel', end);
+});
+document.addEventListener('keydown', e => {
+  const g = e.target.closest?.('[data-grip]'); if (!g || !['ArrowUp', 'ArrowDown'].includes(e.key)) return;
+  e.preventDefault();
+  const from = +g.dataset.grip, to = from + (e.key === 'ArrowUp' ? -1 : 1), id = g.closest('ol').dataset.list;
+  if (moveItem(id, from, to)) requestAnimationFrame(() => document.querySelector(`[data-grip="${to}"]`)?.focus());
+});
 
 function vFollowing() {
   return `<section class="band"><div class="wrap">
@@ -669,7 +749,7 @@ async function render(keep) {
   if (tok !== navTok) return;  // the user moved on while we were loading
   const y = scrollY;
   $('app').innerHTML = html;
-  if (h !== lastHash) { if (lastHash !== null) stopPreview(); lastHash = h; if (!keep) scrollTo(0, forward ? 0 : SCROLL[h] || 0); forward = false; } else scrollTo(0, y);
+  if (h !== lastHash) { if (lastHash !== null) { stopPreview(); Object.assign(LSEARCH, {q:'', albums:[], songs:[], err:''}); } lastHash = h; if (!keep) scrollTo(0, forward ? 0 : SCROLL[h] || 0); forward = false; } else scrollTo(0, y);
 }
 const SCROLL = {};
 let forward = false;
@@ -740,9 +820,17 @@ document.addEventListener('click', e => {
     });
   }
   if (act === 'revdel') { const k = b.dataset.k; commit('Review deleted', () => { S.reviews = S.reviews.filter(v => v.k !== k); }); }
-  if (act === 'additem') { const l = S.lists.find(x => x.id === id), v = $('addr').value; if (l && v) commit(`Added ${info(v)?.t}`, () => l.items.push(v)); }
-  if (act === 'rm') { const l = S.lists.find(x => x.id === id); commit(`Removed ${info(l.items[i])?.t || 'release'}`, () => l.items.splice(i, 1)); }
-  if (act === 'up') { const l = S.lists.find(x => x.id === id); commit(null, () => { [l.items[i-1], l.items[i]] = [l.items[i], l.items[i-1]]; }); }
+  if (act === 'ladd') {
+    const l = S.lists.find(x => x.id === $('lsearch')?.dataset.id), key = b.dataset.key; if (!l) return;
+    if (key.startsWith('r:')) {
+      const rid = key.slice(2), r = LSEARCH.albums.find(x => x.id === rid);
+      if (!l.items.includes(rid)) commit(`Added ${r?.t || 'release'}`, () => { remember(rid); l.items.push(rid); });
+    } else {
+      const tid = key.slice(2), r = LSEARCH.songs.find(x => x.rid === tid); if (!r) return;
+      if (!l.items.includes(key)) commit(`Added ${r.t}`, () => { S.songs[tid] = {...S.songs[tid], t:r.t, an:r.an, rg:r.rg, rgt:r.rgt, c:r.c, aid:r.aid}; l.items.push(key); });
+    }
+  }
+  if (act === 'rm') { const l = S.lists.find(x => x.id === id); commit(`Removed ${itemInfo(l.items[i]).t}`, () => l.items.splice(i, 1)); }
   if (act === 'dellist') { const l = S.lists.find(x => x.id === id); commit(`Deleted ${l.name}`, () => { S.lists = S.lists.filter(x => x !== l); }); location.hash = 'lists'; }
   if (act === 'copy') { const t = shareText(S.lists.find(x => x.id === id));
     (navigator.clipboard?.writeText(t) || Promise.reject()).then(() => { b.textContent = 'Copied'; }, () => { const r = document.createRange(); r.selectNodeContents($('sharebox')); getSelection().removeAllRanges(); getSelection().addRange(r); b.textContent = 'Press Cmd+C to copy'; }); }
@@ -767,6 +855,7 @@ document.addEventListener('keydown', e => { const el = e.target.closest?.('[data
 document.addEventListener('input', e => {
   const t = e.target;
   if (t.id === 'pname' || t.id === 'pbio') { S[t.id === 'pname' ? 'name' : 'bio'] = t.value.slice(0, 120); persist(); }
+  if (t.id === 'lsearch') { listSearch(t.value); return; }
   if (t.id === 'rev') { const id = t.dataset.id; if (t.value.trim()) DRAFTS[id] = t.value; else delete DRAFTS[id];
     $('saved').textContent = t.value.trim() ? 'Draft, not saved yet' : ''; $('revsave').disabled = !t.value.trim(); }
 });
