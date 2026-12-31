@@ -18,6 +18,7 @@ from collections import Counter
 
 API = "https://api.listenbrainz.org/1/"
 ROTATION_MINUTES = 15
+EMPTY_SECONDS = 60
 WEEK = 7 * 24 * 3600
 PAGE = 1000      # the most listens ListenBrainz returns per request
 MAX_PAGES = 5    # up to 5,000 listens a week is plenty
@@ -61,7 +62,10 @@ class ListenBrainz:
         now = self._clock()
         with self._lock:
             hit = self._cache.get(username.lower())
-        if hit and not force and now - hit[0] < ROTATION_MINUTES * 60:
+        # an empty week is only kept for a minute: right after someone connects Spotify,
+        # ListenBrainz may still be importing their plays
+        ttl = ROTATION_MINUTES * 60 if hit and hit[1]["listens"] else EMPTY_SECONDS
+        if hit and not force and now - hit[0] < ttl:
             return hit[1]
 
         cutoff, listens, max_ts = now - WEEK, [], None

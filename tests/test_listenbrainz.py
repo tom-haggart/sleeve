@@ -89,6 +89,18 @@ class ListenBrainzTests(unittest.TestCase):
         rot = lb.rotation("tomlistens", lambda kind, item: item)
         self.assertEqual((rot["artists"], rot["songs"]), ([], []))
 
+    def test_an_empty_week_is_checked_again_soon(self):
+        # plays often arrive just after someone connects Spotify
+        now = [NOW]
+        fake = FakeListenBrainz([])
+        lb = ListenBrainz(fetch=fake, clock=lambda: now[0])
+        self.assertEqual(lb.rotation("tomlistens", lambda kind, item: item)["listens"], 0)
+        fake.listens = [listen(60, "Radiohead", "Reckoner")]
+        now[0] += 30
+        self.assertEqual(lb.rotation("tomlistens", lambda kind, item: item)["listens"], 0)
+        now[0] += 31
+        self.assertEqual(lb.rotation("tomlistens", lambda kind, item: item)["artists"][0]["name"], "Radiohead")
+
 
 if __name__ == "__main__":
     unittest.main()
