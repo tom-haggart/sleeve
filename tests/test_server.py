@@ -320,6 +320,52 @@ class ServerTests(ServerBase):
                     os.remove(p)
 
 
+class RememberMeTests(ServerBase):
+    def login(self, remember):
+        c = self.signed_in()
+        c.req("/api/auth/logout", "POST", {})
+        c = Client(self.base)
+        code, h, _ = c.req("/api/auth/login", "POST", {"email": "me@example.com", "password": PASSWORD, "remember": remember})
+        self.assertEqual(code, 200)
+        return c, [x for x in h.get_all("Set-Cookie") if x.startswith("sleeve_session=")][0]
+
+    def session_row(self):
+        return server.accounts.q("select created, expires from sessions order by created desc limit 1", one=True)
+
+    def test_remember_me_keeps_you_signed_in_for_30_days(self):
+        _, cookie = self.login(True)
+        self.assertIn(f"Max-Age={30 * 86400}", cookie)
+        row = self.session_row()
+        self.assertGreater(row["expires"] - row["created"], 29 * 86400)
+
+    def test_without_remember_me_the_session_ends_with_the_browser(self):
+        _, cookie = self.login(False)
+        self.assertNotIn("Max-Age", cookie)
+        row = self.session_row()
+        self.assertLessEqual(row["expires"] - row["created"], auth.SHORT_SESSION_HOURS * 3600 + 1)
+
+    def test_only_a_real_true_counts_as_remember(self):
+        _, cookie = self.login("yes")
+        self.assertNotIn("Max-Age", cookie)
+
+    def test_remembered_sessions_renew_while_you_use_them(self):
+        c, _ = self.login(True)
+        server.accounts.q("update sessions set created = created - ?, expires = expires - ?", (10 * 86400, 10 * 86400))
+        before = self.session_row()["expires"]
+        code, h, _ = c.req("/api/me")
+        self.assertEqual(code, 200)
+        self.assertTrue(any(x.startswith("sleeve_session=") and "Max-Age" in x for x in h.get_all("Set-Cookie") or []))
+        self.assertGreater(self.session_row()["expires"], before + 9 * 86400)
+        # a second request the same day doesn't renew again
+        self.assertFalse(any(x.startswith("sleeve_session=") for x in c.req("/api/me")[1].get_all("Set-Cookie") or []))
+
+    def test_short_sessions_are_not_renewed(self):
+        c, _ = self.login(False)
+        before = self.session_row()["expires"]
+        c.req("/api/me")
+        self.assertEqual(self.session_row()["expires"], before)
+
+
 class ListenBrainzServerTests(ServerBase):
     """Connecting ListenBrainz through the real server, with ListenBrainz itself faked."""
 

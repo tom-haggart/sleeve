@@ -33,7 +33,21 @@ const getRelease = id => cached('r:' + id, () => api('release/' + id));
 const search = (q, t) => cached(`s:${t}:${q.toLowerCase()}`, () => api(`search?type=${t}&q=${encodeURIComponent(q)}`));
 
 /* ================= state, saved to data/state.json by the server ================= */
-const blank = () => ({v:3, name:'', bio:'', log:{}, tr:{}, meta:{}, artists:{}, songs:{}, fav:{a:[], r:[], s:[]}, rot:{a:[], s:[]}, lists:[], count:'core'});
+const blank = () => ({v:3, name:'', bio:'', log:{}, tr:{}, meta:{}, artists:{}, songs:{}, fav:{a:[], r:[], s:[]}, rot:{a:[], s:[]}, lists:[], reviews:[], count:'core'});
+/* Reviews used to be one per release (log[id].t). Now each release can have many, each with its own date. */
+function upgrade(d) {
+  const st = {...blank(), ...d};
+  if (!Array.isArray(st.reviews)) st.reviews = [];
+  for (const [id, e] of Object.entries(st.log)) {
+    if (e.t && e.t.trim()) st.reviews.push({k: 'v' + (e.at || Date.now()).toString(36) + id, id, t: e.t, r: e.r || 0, d: e.d || today(), at: e.at || Date.now()});
+    delete e.t;
+  }
+  return st;
+}
+const reviewsOf = id => S.reviews.filter(v => v.id === id).sort((a, b) => b.at - a.at);
+const DRAFTS = {};  // unsaved review text, per release, kept while you browse
+const clock = ms => new Date(ms).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'});
+const longDate = (d, ms) => { const p = dparts(d); return p.m ? `${p.d} ${MON[p.m-1]} ${p.y}${ms ? ' · ' + clock(ms) : ''}` : ''; };
 let S = blank(), saveTimer, undoSnap = null, toastTimer, flt = 'All', lastHash = null, navTok = 0;
 function persist() {
   clearTimeout(saveTimer);
@@ -88,21 +102,21 @@ const heardOf = id => isOn(id) ? allTracks(id) : (S.tr[id] || []);
 
 function setLogged(id, on) {
   remember(id);
-  if (on) S.log[id] = {...(S.log[id] || {r:0, t:''}), l:1, at:Date.now(), d:today()};
-  else { if (S.log[id]) S.log[id].l = 0; delete S.tr[id]; if (S.log[id] && !S.log[id].r && !S.log[id].t) delete S.log[id]; }
+  if (on) S.log[id] = {...(S.log[id] || {r:0}), l:1, at:Date.now(), d:today()};
+  else { if (S.log[id]) S.log[id].l = 0; delete S.tr[id]; if (S.log[id] && !S.log[id].r) delete S.log[id]; }
 }
 function toggleTrack(id, rid) {
   const all = allTracks(id), set = new Set(heardOf(id));
   set.has(rid) ? set.delete(rid) : set.add(rid);
   S.tr[id] = [...set]; remember(id);
-  if (all.length && set.size >= all.length) { S.log[id] = {...(S.log[id] || {r:0, t:''}), l:1, at:stamp(id), d:S.log[id]?.l ? S.log[id].d : today()}; return `Every track heard: ${info(id).t} logged`; }
+  if (all.length && set.size >= all.length) { S.log[id] = {...(S.log[id] || {r:0}), l:1, at:stamp(id), d:S.log[id]?.l ? S.log[id].d : today()}; return `Every track heard: ${info(id).t} logged`; }
   if (isOn(id)) S.log[id].l = 0;
   return '';
 }
 function rate(id, v) {
   remember(id);
   if (!v) { if (S.log[id]) S.log[id].r = 0; return; }
-  S.log[id] = {...(S.log[id] || {t:''}), r:v, l:1, at:stamp(id), d:S.log[id]?.l ? S.log[id].d : today()};
+  S.log[id] = {...(S.log[id] || {}), r:v, l:1, at:stamp(id), d:S.log[id]?.l ? S.log[id].d : today()};
 }
 
 /* ================= little components ================= */
@@ -158,7 +172,7 @@ async function need(p, label, tok) {
 function vHome() {
   const logged = Object.entries(S.log).filter(([id, e]) => e.l && S.meta[id]);
   const tracks = logged.reduce((n, [id]) => n + (S.meta[id].n || 0), 0) + Object.entries(S.tr).filter(([id]) => !isOn(id)).reduce((n, [, t]) => n + t.length, 0);
-  const reviews = Object.values(S.log).filter(e => e.t).length;
+  const reviews = S.reviews.length;
   const recent = logged.sort((a, b) => logKey(b[1]).localeCompare(logKey(a[1]))).slice(0, 6).map(([id]) => id);
   const arts = Object.keys(S.artists).filter(aid => done(aid) || S.fav.a.includes(aid)).sort((a, b) => pct(b) - pct(a));
   return `<section class="band"><div class="wrap hero">
@@ -232,7 +246,7 @@ async function vRelease(id, tok) {
   const r = await need(getRelease(id), 'Loading the tracklist…', tok);
   KNOWN[id] = {...KNOWN[id], ...r};
   if (S.log[id] || S.fav.r.includes(id)) remember(id);
-  const e = S.log[id] || {r:0, t:'', l:0}, heard = new Set(heardOf(id));
+  const e = S.log[id] || {r:0, l:0}, heard = new Set(heardOf(id));
   let disc = null;
   return `<section class="band">${backBar(r.aid ? 'artist/' + r.aid : 'home')}<div class="wrap rel">
     <div>${cover(id, r.t, 500)}</div>
@@ -259,13 +273,15 @@ async function vRelease(id, tok) {
         </details>
         <button class="btn" disabled title="Coming later">▶ Preview snippet</button>
       </div>
-      <label class="l" for="rev">Your review</label>
-      <textarea id="rev" data-id="${id}" placeholder="What did you make of it?" maxlength="20000">${esc(e.t || '')}</textarea>
+      <label class="l" for="rev">${reviewsOf(id).length ? 'Write another review' : 'Write a review'}</label>
+      <textarea id="rev" data-id="${id}" placeholder="What did you make of it?" maxlength="20000">${esc(DRAFTS[id] || '')}</textarea>
       <div class="revbar">
-        <span class="saved" id="saved">${e.t ? 'Saved' : 'Saves as you type'}</span>
-        <button class="btn" data-act="revsave" data-id="${id}" type="button">Save review</button>
-        <button class="btn danger" id="revdel" data-act="revdel" data-id="${id}" type="button"${e.t ? '' : ' hidden'}>Delete review</button>
+        <span class="saved" id="saved">${DRAFTS[id] ? 'Draft, not saved yet' : ''}</span>
+        <button class="btn dark" id="revsave" data-act="revsave" data-id="${id}" type="button"${(DRAFTS[id] || '').trim() ? '' : ' disabled'}>Save review</button>
       </div>
+      ${reviewsOf(id).length ? `<div class="myrevs"><h3>Your reviews</h3>${reviewsOf(id).map(v => `<article class="myrev">
+        <div class="mrhead"><span class="mute">${longDate(v.d, v.at)}</span>${mini(v.r)}<button class="linkbtn" data-act="revdel" data-k="${esc(v.k)}" type="button">Delete</button></div>
+        <p>${esc(v.t)}</p></article>`).join('')}</div>` : ''}
       <div class="inline">
         <div><label class="l" for="dt" style="margin-top:8px">Date listened</label><input id="dt" type="date" data-id="${id}" value="${esc(e.d || '')}" max="${today()}"></div>
       </div>
@@ -282,15 +298,18 @@ async function vRelease(id, tok) {
 }
 
 function vDiary() {
-  const rows = Object.entries(S.log).filter(([id, e]) => e.l && S.meta[id]).sort((a, b) => logKey(b[1]).localeCompare(logKey(a[1])));
+  const revRows = S.reviews.filter(v => S.meta[v.id]).map(v => ({id:v.id, d:v.d, at:v.at, r:v.r, t:v.t, time:true}));
+  const reviewed = new Set(revRows.map(x => x.id + '|' + x.d));
+  const logRows = Object.entries(S.log).filter(([id, e]) => e.l && S.meta[id] && !reviewed.has(id + '|' + e.d)).map(([id, e]) => ({id, d:e.d, at:e.at || 0, r:e.r, t:''}));
+  const rows = [...revRows, ...logRows].sort((a, b) => logKey(b).localeCompare(logKey(a)));
   return `<section class="band"><div class="wrap">
-    <h1>Diary</h1><p class="lede">Everything you've logged, newest first.</p>
+    <h1>Diary</h1><p class="lede">Everything you've logged and reviewed, newest first.</p>
     ${rows.length ? `<table class="stack"><thead><tr><th>Date</th><th></th><th>Release</th><th>Rating</th><th>Review</th></tr></thead><tbody>
-    ${rows.map(([id, e]) => { const m = S.meta[id], d = dparts(e.d); return `<tr>
-      <td class="date"><b>${d.d || ''}</b>${d.m ? MON[d.m-1] + ' ' + d.y : ''}</td>
-      <td><a href="#release/${id}" aria-label="${esc(m.t)}">${cover(id, m.t)}</a></td>
-      <td><a href="#release/${id}">${esc(m.t)}</a><br><span class="mute">${esc(m.an)}${m.y ? ' · ' + m.y : ''}</span></td>
-      <td>${mini(e.r)}</td><td class="serif">${esc(e.t)}</td></tr>`; }).join('')}</tbody></table>` : '<div class="empty">Nothing logged yet.</div>'}
+    ${rows.map(x => { const m = S.meta[x.id], d = dparts(x.d); return `<tr>
+      <td class="date"><b>${d.d || ''}</b>${d.m ? MON[d.m-1] + ' ' + d.y : ''}${x.time ? `<small>${clock(x.at)}</small>` : ''}</td>
+      <td><a href="#release/${x.id}" aria-label="${esc(m.t)}">${cover(x.id, m.t)}</a></td>
+      <td><a href="#release/${x.id}">${esc(m.t)}</a><br><span class="mute">${esc(m.an)}${m.y ? ' · ' + m.y : ''}</span></td>
+      <td>${mini(x.r)}</td><td class="revtext">${esc(x.t)}</td></tr>`; }).join('')}</tbody></table>` : '<div class="empty">Nothing logged yet.</div>'}
   </div></section>`;
 }
 
@@ -342,7 +361,7 @@ async function vProfile(note) {
   const rotation = vRotation(rot, rotErr);
   const arts = Object.keys(S.artists).filter(aid => done(aid)).sort((a, b) => pct(b) - pct(a) || done(b) - done(a));
   const logged = Object.values(S.log).filter(e => e.l).length;
-  const revs = Object.entries(S.log).filter(([id, e]) => e.t && S.meta[id]).sort((a, b) => logKey(b[1]).localeCompare(logKey(a[1])));
+  const revs = S.reviews.filter(v => S.meta[v.id]).sort((a, b) => b.at - a.at);
   const name = S.name || 'You';
   const artOpts = [...new Set([...S.fav.a, ...Object.keys(S.artists)])].filter(aid => S.artists[aid]);
   const sel = (id, cur, opts) => `<select id="${id}" aria-label="Rotation slot">${[['', 'Nothing'], ...opts].map(([v, l]) => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
@@ -391,7 +410,7 @@ async function vProfile(note) {
   </div></section>
   <section class="band rule"><div class="wrap">
     <h2>Reviews</h2>
-    ${revs.length ? `<div class="revs">${revs.map(([id, e]) => { const m = S.meta[id]; return `<div class="rev"><a href="#release/${id}" aria-label="${esc(m.t)}">${cover(id, m.t)}</a><div><a href="#release/${id}">${esc(m.t)}</a> <span class="mute">${esc(m.an)}</span><div>${mini(e.r)}</div><p>${esc(e.t)}</p></div></div>`; }).join('')}</div>` : '<div class="empty" style="margin-top:16px">No reviews yet.</div>'}
+    ${revs.length ? `<div class="revs">${revs.map(v => { const m = S.meta[v.id]; return `<div class="rev"><a href="#release/${v.id}" aria-label="${esc(m.t)}">${cover(v.id, m.t)}</a><div><a href="#release/${v.id}">${esc(m.t)}</a> <span class="mute">${esc(m.an)} · ${longDate(v.d)}</span><div>${mini(v.r)}</div><p>${esc(v.t)}</p></div></div>`; }).join('')}</div>` : '<div class="empty" style="margin-top:16px">No reviews yet.</div>'}
   </div></section>
   ${account}`;
 }
@@ -438,13 +457,14 @@ function vAuth(v, a) {
     <button class="btn dark wide" type="submit">Save password and sign in</button></form>`);
   if (v === 'verify') return authShell('Confirm your email', 'Enter the password you chose when you signed up. This proves the link is yours.', `
     <form data-auth="verify" data-token="${esc(a || '')}" novalidate>${field('pw', 'Password', 'password', 'current-password', 'maxlength="256"')}
+    <label class="remember"><input type="checkbox" id="rem" checked> Remember me</label>
     <button class="btn dark wide" type="submit">Confirm and sign in</button></form>
     <p class="alt">Link not working? <a href="#signup">Sign up again</a></p>`);
   const note = NOTES[a];
   return authShell('Sign in', note ? esc(note) : 'Welcome back.', `${googleBtn()}
     <form data-auth="signin" novalidate>${field('em', 'Email', 'email', 'username', 'inputmode="email" maxlength="254"')}
     ${field('pw', 'Password', 'password', 'current-password', 'maxlength="256"')}
-    <p class="alt left"><a href="#forgot">Forgot your password?</a></p>
+    <div class="remrow"><label class="remember"><input type="checkbox" id="rem" checked> Remember me</label><a href="#forgot">Forgot your password?</a></div>
     <button class="btn dark wide" type="submit">Sign in</button></form>
     <p class="alt">New to Sleeve? <a href="#signup">Create an account</a></p>`);
 }
@@ -470,10 +490,10 @@ document.addEventListener('submit', async e => {
   if (kind === 'reset' && val('pw') !== val('pw2')) return authError('The two passwords don\'t match.');
   btn.disabled = true;
   try {
-    if (kind === 'signin') { await api('auth/login', {email:val('em'), password:val('pw')}); await signedIn(); }
+    if (kind === 'signin') { await api('auth/login', {email:val('em'), password:val('pw'), remember:f.querySelector('#rem').checked}); await signedIn(); }
     else if (kind === 'signup') { pendingEmail = val('em').trim(); await api('auth/signup', {email:pendingEmail, password:val('pw')}); location.hash = 'check'; }
     else if (kind === 'forgot') { await api('auth/forgot', {email:val('em')}); $('app').innerHTML = authShell('Check your email', `If there's a Sleeve account for <b>${esc(val('em'))}</b>, we've sent it a reset link. It works once and expires in 1 hour.`, mailNote() + '<p class="alt"><a href="#signin">Back to sign in</a></p>'); }
-    else if (kind === 'verify') { await api('auth/verify', {token:f.dataset.token, password:val('pw')}); await signedIn('Email confirmed. Welcome to Sleeve.'); }
+    else if (kind === 'verify') { await api('auth/verify', {token:f.dataset.token, password:val('pw'), remember:f.querySelector('#rem').checked}); await signedIn('Email confirmed. Welcome to Sleeve.'); }
     else if (kind === 'reset') { await api('auth/reset', {token:f.dataset.token, password:val('pw')}); await signedIn('Password changed. You\'re signed in.'); }
   } catch (err) {
     if (err.body?.unverified) { pendingEmail = val('em').trim(); location.hash = 'check'; return; }
@@ -571,6 +591,7 @@ async function signOut(all) {
   try { await api(all ? 'auth/logout-all' : 'auth/logout', {}); } catch {}
   clearTimeout(saveTimer); ME = await api('me').catch(() => ({user:null})); S = blank();
   for (const k in memo) delete memo[k];
+  for (const k in DRAFTS) delete DRAFTS[k];
   location.hash = 'signin/out';
 }
 async function resend() {
@@ -662,8 +683,17 @@ document.addEventListener('click', e => {
     if (l.items.includes(id)) return toast('Already in that list', false);
     commit(`Added to ${l.name}`, () => { remember(id); l.items.push(id); });
   }
-  if (act === 'revsave') { clearTimeout(saveTimer); persist(); $('saved').textContent = 'Saved'; toast('Review saved', false); }
-  if (act === 'revdel') { commit('Review deleted', () => { if (S.log[id]) S.log[id].t = ''; }); }
+  if (act === 'revsave') {
+    const text = (DRAFTS[id] || '').trim(); if (!text) return;
+    commit('Review saved', () => {
+      remember(id);
+      const cur = S.log[id] || {r:0};
+      if (!cur.l) S.log[id] = {...cur, l:1, at:Date.now(), d:today()};
+      S.reviews.push({k:'v' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), id, t:text, r:S.log[id].r || 0, d:today(), at:Date.now()});
+      delete DRAFTS[id];
+    });
+  }
+  if (act === 'revdel') { const k = b.dataset.k; commit('Review deleted', () => { S.reviews = S.reviews.filter(v => v.k !== k); }); }
   if (act === 'additem') { const l = S.lists.find(x => x.id === id), v = $('addr').value; if (l && v) commit(`Added ${info(v)?.t}`, () => l.items.push(v)); }
   if (act === 'rm') { const l = S.lists.find(x => x.id === id); commit(`Removed ${info(l.items[i])?.t || 'release'}`, () => l.items.splice(i, 1)); }
   if (act === 'up') { const l = S.lists.find(x => x.id === id); commit(null, () => { [l.items[i-1], l.items[i]] = [l.items[i], l.items[i-1]]; }); }
@@ -691,13 +721,14 @@ document.addEventListener('keydown', e => { const el = e.target.closest?.('[data
 document.addEventListener('input', e => {
   const t = e.target;
   if (t.id === 'pname' || t.id === 'pbio') { S[t.id === 'pname' ? 'name' : 'bio'] = t.value.slice(0, 120); persist(); }
-  if (t.id === 'rev') { const id = t.dataset.id; remember(id); S.log[id] = {...(S.log[id] || {r:0, l:1, d:today(), at:Date.now()}), t:t.value}; persist(); $('saved').textContent = 'Saved'; $('revdel').hidden = !t.value.trim(); }
+  if (t.id === 'rev') { const id = t.dataset.id; if (t.value.trim()) DRAFTS[id] = t.value; else delete DRAFTS[id];
+    $('saved').textContent = t.value.trim() ? 'Draft, not saved yet' : ''; $('revsave').disabled = !t.value.trim(); }
 });
 document.addEventListener('change', e => {
   const t = e.target;
   if (t.id === 'addl') { $('newl').hidden = t.value !== '__new'; if (!$('newl').hidden) $('newl').focus(); }
   if (t.id === 'scope') commit(t.checked ? 'Now counting every release' : 'Now counting albums and EPs', () => { S.count = t.checked ? 'all' : 'core'; });
-  if (t.id === 'dt' && t.value) commit('Date updated', () => { remember(t.dataset.id); S.log[t.dataset.id] = {...(S.log[t.dataset.id] || {r:0, t:''}), l:1, at:stamp(t.dataset.id), d:t.value}; });
+  if (t.id === 'dt' && t.value) commit('Date updated', () => { remember(t.dataset.id); S.log[t.dataset.id] = {...(S.log[t.dataset.id] || {r:0}), l:1, at:stamp(t.dataset.id), d:t.value}; });
   if (/^rot[as][0-2]$/.test(t.id)) {
     const k = t.id[3], vals = [0,1,2].map(i => $('rot' + k + i).value).filter(Boolean);
     commit('Rotation updated', () => { S.rot[k] = [...new Set(vals)]; });
@@ -759,7 +790,7 @@ async function boot() {
   try { ME = await api('me'); } catch (e) { $('app').innerHTML = errorView(e.message); return; }
   S = blank();
   if (ME.user) {
-    try { const d = await api('state'); if (d && d.v === 3) S = {...blank(), ...d}; }
+    try { const d = await api('state'); if (d && d.v === 3) S = upgrade(d); }
     catch (e) { toast("Couldn't load your saved data: " + e.message, false); }
   }
   const [v] = (location.hash.slice(1) || 'home').split('/');

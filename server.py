@@ -47,7 +47,7 @@ def load_env(path):
 
 load_env(os.path.join(ROOT, ".env"))
 
-from auth import (RESET_HOURS, Accounts, Mailer, RateLimiter, email_html,  # noqa: E402
+from auth import (RESET_HOURS, SESSION_DAYS, Accounts, Mailer, RateLimiter, email_html,  # noqa: E402
                   normalize_email, password_problem, valid_email, verify_password)
 from deezer import ApiError, Deezer  # noqa: E402
 from google_oauth import Google, GoogleError  # noqa: E402
@@ -120,7 +120,8 @@ class Handler(BaseHTTPRequestHandler):
             return None
 
     def set_cookie(self, name, value, max_age, path="/"):
-        parts = [f"{name}={value}", f"Path={path}", f"Max-Age={max_age}", "HttpOnly", "SameSite=Lax"]
+        """max_age=None makes a cookie that lasts until the browser is closed."""
+        parts = [f"{name}={value}", f"Path={path}"] + ([] if max_age is None else [f"Max-Age={max_age}"]) + ["HttpOnly", "SameSite=Lax"]
         if HTTPS:
             parts.append("Secure")
         self._cookies.append("; ".join(parts))
@@ -165,16 +166,19 @@ class Handler(BaseHTTPRequestHandler):
         """(user, csrf, token) for the request's session cookie."""
         token = self.cookie(SESSION_COOKIE)
         user, csrf = accounts.session(token)
+        if user and not getattr(self, "_renewed", False) and accounts.renew_session(token):
+            self._renewed = True
+            self.set_cookie(SESSION_COOKIE, token, SESSION_DAYS * 86400)
         return user, csrf, token
 
-    def start_session(self, user_id):
-        token = accounts.create_session(user_id)
-        self.set_cookie(SESSION_COOKIE, token, 30 * 86400)
+    def start_session(self, user_id, remember=False):
+        token = accounts.create_session(user_id, remember)
+        self.set_cookie(SESSION_COOKIE, token, SESSION_DAYS * 86400 if remember else None)
         import_legacy_state(user_id)
         return token
 
     def handle_one(self, method):
-        self._started, self._cookies = time.time(), []
+        self._started, self._cookies, self._renewed = time.time(), [], False
         if self.headers.get("Host", "") not in HOSTS:
             self.send_error(400, "Unknown host")
             return
@@ -318,7 +322,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.fail(400, "This email is already confirmed. Sign in instead.")
         if result != "ok":
             return self.fail(400, "This link has expired or has already been used. Sign up again for a new one.")
-        self.start_session(uid)
+        self.start_session(uid, remember=body.get("remember") is True)
         return self.send_json({"ok": True})
 
     def auth_login(self, body):
@@ -334,7 +338,7 @@ class Handler(BaseHTTPRequestHandler):
                 send_verification(email, pw_hash=pending["pw_hash"])
                 return self.fail(403, "Confirm your email first. We've sent you a new link.", unverified=True)
             return self.fail(401, "Email or password is incorrect.")
-        self.start_session(user["id"])
+        self.start_session(user["id"], remember=body.get("remember") is True)
         return self.send_json({"ok": True})
 
     def auth_resend(self, body):
@@ -427,7 +431,7 @@ class Handler(BaseHTTPRequestHandler):
                 uid = user["id"]
             else:
                 uid = accounts.create_user(email, None, verified=True, google_sub=sub)
-        self.start_session(uid)
+        self.start_session(uid, remember=True)  # Google sign-in has no checkbox; it keeps you signed in
         return self.redirect("/#home")
 
     # ---------- ListenBrainz ----------

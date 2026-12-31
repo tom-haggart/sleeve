@@ -187,7 +187,7 @@ footer{border-top:1.5px solid var(--line);padding-block:20px;color:var(--mute);f
 .cform input{flex:1;height:44px;border:1.5px solid var(--line);border-radius:999px;padding:0 14px;font-size:16px;background:#fff}
 .rvlist{display:grid;gap:22px;margin-top:18px}
 .rv{display:grid;grid-template-columns:44px minmax(0,1fr);gap:14px;padding-bottom:22px;border-bottom:1px solid #ddd}
-.rv>div>p{margin:6px 0 0;font-family:Newsreader,Georgia,serif;font-size:19px;line-height:1.45}
+.rv>div>p{margin:6px 0 0;font-size:16px;line-height:1.6}
 .rv a{font-weight:600;text-decoration:none}
 .fol{margin-top:6px;font-size:15px}
 .fol b{font-weight:800}
@@ -219,7 +219,7 @@ nav{flex-wrap:wrap}
 .revs{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:18px;margin-top:18px}
 .rev{border:1.5px solid var(--line);padding:16px;display:grid;grid-template-columns:72px minmax(0,1fr);gap:14px}
 .rev a{font-weight:600;text-decoration:none}
-.rev p{margin:6px 0 0;font-family:Newsreader,Georgia,serif;font-size:17px}
+.rev p{margin:6px 0 0;font-size:16px;line-height:1.6;white-space:pre-line}
 .people{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:16px;margin-top:18px}
 .pcard{border:1.5px solid var(--line);padding:16px;display:flex;flex-direction:column;gap:12px}
 .pcard .top{display:flex;gap:12px;align-items:center;text-decoration:none}
@@ -378,3 +378,19 @@ details.manual>summary{font-weight:600;cursor:pointer;min-height:32px;margin-top
 .listpick[open]>summary{background:var(--ink);color:#fff}
 .lpanel{position:absolute;z-index:20;top:calc(100% + 8px);right:0;width:min(340px,86vw);background:#fff;border:1.5px solid var(--line);box-shadow:6px 6px 0 var(--ink);padding:4px 16px 16px}
 .lpanel .l{margin-top:12px}
+
+/* remember me */
+.remember{display:inline-flex;align-items:center;gap:8px;font-size:15px;cursor:pointer;margin:14px 0 4px;min-height:32px}
+.remember input{width:18px;height:18px;accent-color:var(--ink);margin:0}
+.remrow{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin:6px 0 14px;font-size:15px}
+.remrow .remember{margin:0}
+
+/* reviews: many per release, all in the site font */
+.revtext{font-size:15px;line-height:1.55;white-space:pre-line}
+td.date small{display:block;color:var(--mute);font-size:13px;margin-top:2px}
+.myrevs{margin-top:26px}
+.myrevs h3{font-size:18px;margin-bottom:6px}
+.myrev{border-top:1.5px solid var(--line);padding:14px 0}
+.mrhead{display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:14px}
+.mrhead .linkbtn{margin-left:auto;color:var(--acc)}
+.myrev p{margin:8px 0 0;font-size:16px;line-height:1.6;white-space:pre-line}

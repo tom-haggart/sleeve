@@ -28,7 +28,8 @@ from collections import defaultdict, deque
 from email.message import EmailMessage
 
 PBKDF2_ITERATIONS = 600_000
-SESSION_DAYS = 30
+SESSION_DAYS = 30      # "Remember me": stays signed in, renewed while you keep using it
+SHORT_SESSION_HOURS = 12  # without it: until the browser closes, and at most this long
 VERIFY_HOURS = 24
 RESET_HOURS = 1
 MIN_PASSWORD = 10
@@ -228,10 +229,23 @@ class Accounts:
         return user
 
     # sessions
-    def create_session(self, uid):
+    def create_session(self, uid, remember=False):
         token, now = new_token(), time.time()
-        self.q("insert into sessions values (?, ?, ?, ?, ?)", (sha256(token), uid, new_token(), now, now + SESSION_DAYS * 86400))
+        life = SESSION_DAYS * 86400 if remember else SHORT_SESSION_HOURS * 3600
+        self.q("insert into sessions values (?, ?, ?, ?, ?)", (sha256(token), uid, new_token(), now, now + life))
         return token
+
+    def renew_session(self, token):
+        """Push a remembered session's expiry back to 30 days from now, at most once a day.
+        True if it was renewed (so the cookie should be sent again)."""
+        now = time.time()
+        row = self.q("select created, expires from sessions where token_hash = ?", (sha256(token or ""),), one=True)
+        if not row or row["expires"] - row["created"] <= SHORT_SESSION_HOURS * 3600 + 1:
+            return False  # not a remembered session
+        if row["expires"] - now > (SESSION_DAYS - 1) * 86400:
+            return False  # renewed recently
+        self.q("update sessions set expires = ? where token_hash = ?", (now + SESSION_DAYS * 86400, sha256(token)))
+        return True
 
     def session(self, token):
         """(user, csrf) for a valid session token, else (None, None)."""
