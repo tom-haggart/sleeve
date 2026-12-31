@@ -119,7 +119,11 @@ nav a[aria-current=page]{background:var(--ink);color:#fff}
 .actions{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
 label.l{display:block;font-weight:600;margin:20px 0 6px}
 textarea,input[type=text],input[type=date],select{width:100%;border:1.5px solid var(--line);border-radius:10px;padding:10px 12px;font-size:16px;background:#fff}
-textarea{min-height:130px;resize:vertical;font-family:Newsreader,Georgia,serif;font-size:18px;line-height:1.5}
+textarea{min-height:150px;resize:vertical;font-family:inherit;font-size:16px;line-height:1.6;padding:14px 16px}
+textarea:focus{outline:none;box-shadow:4px 4px 0 var(--ink)}
+.revbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:10px}
+.revbar .saved{margin:0 auto 0 0}
+#newl{margin-top:8px}
 .inline{display:flex;gap:10px;flex-wrap:wrap}
 .inline>*{flex:1 1 180px}
 .inline .btn{flex:0 0 auto}
@@ -323,7 +327,7 @@ body.signed-out header.top, body.signed-out footer{display:none}
 .alt{margin:20px 0 0;text-align:center;font-size:15px}
 .alt.left{text-align:left;margin-top:10px;font-size:14px}
 .aerr{border-left:4px solid var(--acc);padding:8px 12px;margin:18px 0 0;background:#fff4f2;font-size:15px}
-.aerr[hidden]{display:none}
+[hidden]{display:none!important}
 .hint code{font-size:13px}
 .account details{border-top:1.5px solid var(--line);margin-top:20px;padding-top:14px;max-width:480px}
 .account summary{font-weight:600;cursor:pointer;min-height:32px}

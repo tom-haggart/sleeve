@@ -251,13 +251,18 @@ async function vRelease(id, tok) {
         <button class="btn" disabled title="Coming later">▶ Preview snippet</button>
       </div>
       <label class="l" for="rev">Your review</label>
-      <textarea id="rev" data-id="${id}" placeholder="What did you make of it?">${esc(e.t || '')}</textarea>
-      <div class="saved" id="saved">${e.t ? 'Saved' : ''}</div>
+      <textarea id="rev" data-id="${id}" placeholder="What did you make of it?" maxlength="20000">${esc(e.t || '')}</textarea>
+      <div class="revbar">
+        <span class="saved" id="saved">${e.t ? 'Saved' : 'Saves as you type'}</span>
+        <button class="btn" data-act="revsave" data-id="${id}" type="button">Save review</button>
+        <button class="btn danger" id="revdel" data-act="revdel" data-id="${id}" type="button"${e.t ? '' : ' hidden'}>Delete review</button>
+      </div>
       <div class="inline">
         <div><label class="l" for="dt" style="margin-top:8px">Date listened</label><input id="dt" type="date" data-id="${id}" value="${esc(e.d || '')}" max="${today()}"></div>
         <div><label class="l" for="addl" style="margin-top:8px">Add to a list</label>
-          <div class="inline"><select id="addl">${S.lists.map(l => `<option value="${esc(l.id)}">${esc(l.name)}${l.items.includes(id) ? ' (added)' : ''}</option>`).join('') || '<option value="">No lists yet</option>'}</select>
-          <button class="btn" data-act="addto" data-id="${id}" ${S.lists.length ? '' : 'disabled'}>Add</button></div></div>
+          <div class="inline"><select id="addl">${S.lists.map(l => `<option value="${esc(l.id)}">${esc(l.name)}${l.items.includes(id) ? ' (added)' : ''}</option>`).join('')}<option value="__new">＋ New list…</option></select>
+          <button class="btn" data-act="addto" data-id="${id}" type="button">Add</button></div>
+          <input id="newl" type="text" maxlength="80" placeholder="Name your new list" aria-label="New list name"${S.lists.length ? ' hidden' : ''}></div>
       </div>
     </div>
   </div></section>
@@ -641,7 +646,19 @@ document.addEventListener('click', e => {
     });
     toast(on ? `${label || 'Item'} added to favourites` : `${label || 'Item'} removed from favourites`);
   }
-  if (act === 'addto') { const l = S.lists.find(x => x.id === $('addl').value); if (!l) return; if (l.items.includes(id)) return toast('Already in that list', false); commit(`Added to ${l.name}`, () => { remember(id); l.items.push(id); }); }
+  if (act === 'addto') {
+    if ($('addl').value === '__new') {
+      const name = $('newl').value.trim();
+      if (!name) { $('newl').hidden = false; $('newl').focus(); return toast('Give your new list a name first', false); }
+      commit(`Created ${name} and added ${title()}`, () => { remember(id); S.lists.push({id:'l' + Date.now().toString(36), name, desc:'', items:[id]}); });
+      return;
+    }
+    const l = S.lists.find(x => x.id === $('addl').value); if (!l) return;
+    if (l.items.includes(id)) return toast('Already in that list', false);
+    commit(`Added to ${l.name}`, () => { remember(id); l.items.push(id); });
+  }
+  if (act === 'revsave') { clearTimeout(saveTimer); persist(); $('saved').textContent = 'Saved'; toast('Review saved', false); }
+  if (act === 'revdel') { commit('Review deleted', () => { if (S.log[id]) S.log[id].t = ''; }); }
   if (act === 'additem') { const l = S.lists.find(x => x.id === id), v = $('addr').value; if (l && v) commit(`Added ${info(v)?.t}`, () => l.items.push(v)); }
   if (act === 'rm') { const l = S.lists.find(x => x.id === id); commit(`Removed ${info(l.items[i])?.t || 'release'}`, () => l.items.splice(i, 1)); }
   if (act === 'up') { const l = S.lists.find(x => x.id === id); commit(null, () => { [l.items[i-1], l.items[i]] = [l.items[i], l.items[i-1]]; }); }
@@ -669,10 +686,11 @@ document.addEventListener('keydown', e => { const el = e.target.closest?.('[data
 document.addEventListener('input', e => {
   const t = e.target;
   if (t.id === 'pname' || t.id === 'pbio') { S[t.id === 'pname' ? 'name' : 'bio'] = t.value.slice(0, 120); persist(); }
-  if (t.id === 'rev') { const id = t.dataset.id; remember(id); S.log[id] = {...(S.log[id] || {r:0, l:1, d:today(), at:Date.now()}), t:t.value}; persist(); $('saved').textContent = 'Saved'; }
+  if (t.id === 'rev') { const id = t.dataset.id; remember(id); S.log[id] = {...(S.log[id] || {r:0, l:1, d:today(), at:Date.now()}), t:t.value}; persist(); $('saved').textContent = 'Saved'; $('revdel').hidden = !t.value.trim(); }
 });
 document.addEventListener('change', e => {
   const t = e.target;
+  if (t.id === 'addl') { $('newl').hidden = t.value !== '__new'; if (!$('newl').hidden) $('newl').focus(); }
   if (t.id === 'scope') commit(t.checked ? 'Now counting every release' : 'Now counting albums and EPs', () => { S.count = t.checked ? 'all' : 'core'; });
   if (t.id === 'dt' && t.value) commit('Date updated', () => { remember(t.dataset.id); S.log[t.dataset.id] = {...(S.log[t.dataset.id] || {r:0, t:''}), l:1, at:stamp(t.dataset.id), d:t.value}; });
   if (/^rot[as][0-2]$/.test(t.id)) {
