@@ -320,6 +320,22 @@ class ServerTests(ServerBase):
                     os.remove(p)
 
 
+class PreviewServerTests(ServerBase):
+    def test_preview_needs_sign_in_and_returns_a_fresh_link(self):
+        self.assertEqual(Client(self.base).req("/api/preview/55")[0], 401)
+        c = self.signed_in()
+        code, h, body = c.req("/api/preview/55")
+        self.assertEqual(code, 200)
+        self.assertIn("dzcdn.net", body["url"])
+        self.assertEqual(h["Cache-Control"], "no-store")
+        self.assertEqual(c.req("/api/preview/56")[2], {"url": None})
+        self.assertEqual(c.req("/api/preview/abc")[0], 404)
+
+    def test_csp_allows_deezer_audio_only(self):
+        h = Client(self.base).req("/")[1]
+        self.assertIn("media-src https://*.dzcdn.net", h["Content-Security-Policy"])
+
+
 class RememberMeTests(ServerBase):
     def login(self, remember):
         c = self.signed_in()

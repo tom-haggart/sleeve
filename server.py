@@ -66,7 +66,7 @@ SESSION_COOKIE = "sleeve_session"
 OAUTH_COOKIE = "sleeve_oauth"
 
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
-       "font-src https://fonts.gstatic.com; img-src 'self' data: https://*.dzcdn.net; connect-src 'self'; "
+       "font-src https://fonts.gstatic.com; img-src 'self' data: https://*.dzcdn.net; media-src https://*.dzcdn.net; connect-src 'self'; "
        "frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'")
 
 
@@ -241,6 +241,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(dz.genre(parts[2]), cache=True)
             if parts == ["api", "state"]:
                 return self.send_json(accounts.get_state(user["id"]))
+            if len(parts) == 3 and parts[1] == "preview" and ID.match(parts[2]):
+                return self.send_json({"url": dz.preview(parts[2])})
             if parts == ["api", "rotation"]:
                 return self.rotation(user, "refresh=1" in url.query)
             return self.fail(404, "Not found")

@@ -168,6 +168,51 @@ async function need(p, label, tok) {
   try { return await p; } finally { clearTimeout(t); clearTimeout(t2); }
 }
 
+/* ================= 30-second previews (from Deezer) ================= */
+const player = new Audio(); player.preload = 'none'; player.volume = 0.8;
+let playing = null, loadingPreview = false;  // the track id being previewed
+const PLAY_I = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/></svg>';
+const PAUSE_I = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z" fill="currentColor"/></svg>';
+const isPlaying = rid => playing === rid && !player.paused;
+const playLabel = (rid, t) => `${isPlaying(rid) ? 'Pause' : 'Play'} preview of ${t}`;
+const playBtn = (rid, t) => `<button class="pbtn${playing === rid ? ' on' : ''}" data-act="play" data-rid="${esc(rid)}" data-t="${esc(t)}" type="button" aria-label="${esc(playLabel(rid, t))}" title="30-second preview">${isPlaying(rid) ? PAUSE_I : PLAY_I}</button>`;
+const bigPlayBtn = (rid, t) => `<button class="btn${playing === rid ? ' on' : ''}" data-act="play" data-big="1" data-rid="${esc(rid)}" data-t="${esc(t)}" type="button">${isPlaying(rid) ? PAUSE_I + ' Pause' : PLAY_I + ' Preview'}</button>`;
+function syncPlay() {
+  document.querySelectorAll('[data-act=play]').forEach(b => {
+    const rid = b.dataset.rid, on = isPlaying(rid);
+    b.classList.toggle('on', rid === playing);
+    b.classList.toggle('busy', rid === playing && loadingPreview);
+    b.innerHTML = b.dataset.big ? (on ? PAUSE_I + ' Pause' : PLAY_I + ' Preview') : (on ? PAUSE_I : PLAY_I);
+    if (!b.dataset.big) b.setAttribute('aria-label', playLabel(rid, b.dataset.t));
+    if (rid !== playing) b.style.removeProperty('--p');
+  });
+}
+function stopPreview() {
+  if (!playing) return;
+  playing = null; loadingPreview = false; player.pause(); player.removeAttribute('src'); player.load(); syncPlay();
+}
+async function togglePlay(rid, title) {
+  if (playing === rid && player.src) { player.paused ? player.play().catch(() => {}) : player.pause(); return; }
+  stopPreview();
+  playing = rid; loadingPreview = true; syncPlay();
+  try {
+    const {url} = await api('preview/' + rid);
+    if (playing !== rid) return;  // they pressed something else meanwhile
+    if (!url) { stopPreview(); return toast(`There's no preview for ${title}`, false); }
+    player.src = url; await player.play();
+  } catch (e) {
+    if (playing === rid) { stopPreview(); toast("Couldn't play that preview. Try again in a moment.", false); }
+  } finally { if (playing === rid) { loadingPreview = false; syncPlay(); } }
+}
+player.addEventListener('play', syncPlay);
+player.addEventListener('pause', syncPlay);
+player.addEventListener('ended', () => { playing = null; syncPlay(); });
+player.addEventListener('timeupdate', () => {
+  if (!playing || !player.duration) return;
+  const p = (player.currentTime / player.duration).toFixed(3);
+  document.querySelectorAll(`[data-act=play][data-rid="${CSS.escape(playing)}"]`).forEach(b => b.style.setProperty('--p', p));
+});
+
 /* ================= views ================= */
 function vHome() {
   const logged = Object.entries(S.log).filter(([id, e]) => e.l && S.meta[id]);
@@ -210,7 +255,7 @@ async function vSearch(type, q, tok) {
     ? `<li><a href="#artist/${r.id}">${avatar(r.pic, r.name)}<span><b>${esc(r.name)}</b><small>Artist${r.fans ? ' · ' + fans(r.fans) : ''}</small></span></a></li>`
     : type === 'album'
     ? `<li><a href="#release/${r.id}">${cover(r.id, r.t)}<span><b>${esc(r.t)}</b><small>${esc(r.k)} · ${esc(r.an)}</small></span></a></li>`
-    : `<li><a href="#release/${r.rg}">${cover(r.rg, r.rgt)}<span><b>${esc(r.t)}</b><small>Song · ${esc(r.an)} · ${esc(r.rgt)}</small></span></a></li>`).join('');
+    : `<li class="withplay"><a href="#release/${r.rg}">${cover(r.rg, r.rgt)}<span><b>${esc(r.t)}</b><small>Song · ${esc(r.an)} · ${esc(r.rgt)}</small></span></a>${playBtn(r.rid, r.t)}</li>`).join('');
   return head + (rows.length ? `<ul class="sres">${li}</ul>` : '<div class="empty">No matches. Try a different spelling, or another tab.</div>') + '</div></section>';
 }
 
@@ -271,7 +316,7 @@ async function vRelease(id, tok) {
             <input id="newl" type="text" maxlength="80" placeholder="Name your new list" aria-label="New list name"${S.lists.length ? ' hidden' : ''}>
           </div>
         </details>
-        <button class="btn" disabled title="Coming later">▶ Preview snippet</button>
+        ${r.tracks.length ? bigPlayBtn(r.tracks[0].rid, r.tracks[0].t) : ''}
       </div>
       <label class="l" for="rev">${reviewsOf(id).length ? 'Write another review' : 'Write a review'}</label>
       <textarea id="rev" data-id="${id}" placeholder="What did you make of it?" maxlength="20000">${esc(DRAFTS[id] || '')}</textarea>
@@ -290,7 +335,7 @@ async function vRelease(id, tok) {
   <section class="band rule"><div class="wrap">
     <div class="head2"><h2>Tracklist</h2>${r.tracks.length ? `<span class="mute">${heard.size} / ${allTracks(id).length} heard</span>` : ''}</div>
     ${r.tracks.length ? `<ol class="tracks">${r.tracks.map((t, i) => { const h = heard.has(t.rid); const d = t.disc && t.disc !== disc ? `<li class="disc">Disc ${disc = t.disc}</li>` : '';
-      return `${d}<li class="${h ? 'on' : ''}"><span class="n">${i + 1}</span><span class="nm">${esc(t.t)}</span><span class="len">${fmtLen(t.len)}</span>
+      return `${d}<li class="${h ? 'on' : ''}"><span class="n">${i + 1}</span>${playBtn(t.rid, t.t)}<span class="nm">${esc(t.t)}</span><span class="len">${fmtLen(t.len)}</span>
       ${heart('s', t.rid, t.t)}
       <button class="tick${h ? ' on' : ''}" data-act="track" data-id="${id}" data-rid="${esc(t.rid)}" aria-pressed="${h}" aria-label="${h ? 'Heard' : 'Mark heard'}: ${esc(t.t)}">${h ? CHECK : PLUS}</button></li>`; }).join('')}</ol>`
     : '<div class="empty">No tracklist available for this release.</div>'}
@@ -624,7 +669,7 @@ async function render(keep) {
   if (tok !== navTok) return;  // the user moved on while we were loading
   const y = scrollY;
   $('app').innerHTML = html;
-  if (h !== lastHash) { lastHash = h; if (!keep) scrollTo(0, forward ? 0 : SCROLL[h] || 0); forward = false; } else scrollTo(0, y);
+  if (h !== lastHash) { if (lastHash !== null) stopPreview(); lastHash = h; if (!keep) scrollTo(0, forward ? 0 : SCROLL[h] || 0); forward = false; } else scrollTo(0, y);
 }
 const SCROLL = {};
 let forward = false;
@@ -651,6 +696,7 @@ function loadGenre(id, tok) {
 document.addEventListener('click', e => {
   const b = e.target.closest('[data-act]'); if (!b || b.disabled) return;
   const {act, id} = b.dataset, i = +b.dataset.i, title = () => info(id)?.t || 'release';
+  if (act === 'play') { togglePlay(b.dataset.rid, b.dataset.t); return; }
   if (act === 'retry') render(true);
   if (act === 'back') { if (inAppHistory > 0) history.back(); else location.hash = b.dataset.fb || 'home'; return; }
   if (act === 'signout') return signOut(false);

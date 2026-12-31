@@ -91,6 +91,9 @@ the visitor's real IP address passed through.
   ratings shown as a score out of 10, reviews, date listened, add to lists.
 - **Favourites** (artists, releases, songs), **lists** you can copy to share, a **diary**, and a
   home page **trail** of your latest logs.
+- **30-second previews** from Deezer: a play button on every track, on song search results and a
+  Preview button on each release. Deezer's preview links expire after about 15 minutes, so a fresh
+  one is fetched when you press play; previews stop when you leave the page.
 - **Profile** with Rotation (your top three artists above your top three songs of the last 7 days,
   from ListenBrainz, or picked by hand),
   discography progress, favourites and reviews.

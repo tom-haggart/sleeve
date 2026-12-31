@@ -394,3 +394,18 @@ td.date small{display:block;color:var(--mute);font-size:13px;margin-top:2px}
 .mrhead{display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:14px}
 .mrhead .linkbtn{margin-left:auto;color:var(--acc)}
 .myrev p{margin:8px 0 0;font-size:16px;line-height:1.6;white-space:pre-line}
+
+/* 30-second previews */
+.pbtn{flex:none;position:relative;width:34px;height:34px;border-radius:50%;border:1.5px solid var(--line);background:#fff;color:var(--ink);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;padding:0;transition:background .15s,color .15s}
+.pbtn svg{width:14px;height:14px}
+.pbtn:hover{background:var(--soft)}
+.pbtn.on{background:var(--ink);color:#fff;border-color:var(--ink)}
+.pbtn.on::after{content:"";position:absolute;inset:-5px;border-radius:50%;pointer-events:none;
+  background:conic-gradient(var(--acc) calc(var(--p,0) * 360deg),transparent 0);
+  -webkit-mask:radial-gradient(farthest-side,transparent calc(100% - 2.5px),#000 calc(100% - 2px));mask:radial-gradient(farthest-side,transparent calc(100% - 2.5px),#000 calc(100% - 2px))}
+.pbtn.busy,.btn.busy{animation:pulse 1s ease-in-out infinite}
+@keyframes pulse{50%{opacity:.45}}
+.btn[data-act=play] svg{width:14px;height:14px}
+.sres li.withplay{display:flex;align-items:center;gap:12px;border-bottom:1px solid #ddd}
+.sres li.withplay>a{flex:1;min-width:0;border-bottom:0}
+@media(prefers-reduced-motion:reduce){.pbtn.busy,.btn.busy{animation:none}}

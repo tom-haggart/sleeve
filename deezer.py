@@ -58,6 +58,28 @@ class Deezer:
         self.pool = ThreadPoolExecutor(max_workers=6)
         self._fetch_raw = fetch or self._http  # injectable for tests
         self.fetches = 0  # network calls made, for tests and measurement
+        self._previews = {}
+
+    def preview(self, track_id):
+        """A fresh link to a track's 30-second preview, or None if it has none.
+
+        Deezer's preview links expire after about 15 minutes, so they're fetched when someone
+        presses play (and remembered in memory until shortly before they expire), never served
+        from the week-long disk cache."""
+        now = time.time()
+        with self._inflight_lock:
+            hit = self._previews.get(track_id)
+        if hit and hit[0] > now:
+            return hit[1]
+        data = self._load(API + f"track/{track_id}")
+        url = data.get("preview") or None
+        if url and not re.match(r"^https://[a-z0-9-]+\.dzcdn\.net/", url):
+            url = None
+        m = re.search(r"exp=(\d+)", url or "")
+        good_until = min(int(m.group(1)) - 60, now + 600) if m else now + 300
+        with self._inflight_lock:
+            self._previews[track_id] = (good_until, url)
+        return url
 
     def get(self, path, **params):
         url = API + path + ("?" + urllib.parse.urlencode(params) if params else "")

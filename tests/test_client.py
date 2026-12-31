@@ -42,6 +42,13 @@ class FakeDeezer:
         if path.startswith("album/"):
             return json.dumps({"id": int(path.split("/")[1]), "title": "Album", "record_type": "album", "release_date": "2000-01-01",
                                "artist": {"id": 7, "name": "Test Artist"}, "genres": {"data": [{"name": "Rock"}]}})
+        if path == "track/55":
+            exp = int(time.time()) + 900
+            return json.dumps({"id": 55, "title": "Song", "preview": f"https://cdnt-preview.dzcdn.net/x.mp3?hdnea=exp={exp}~hmac=abc"})
+        if path == "track/56":
+            return json.dumps({"id": 56, "title": "No preview", "preview": ""})
+        if path == "track/57":
+            return json.dumps({"id": 57, "title": "Odd", "preview": "https://evil.example.com/x.mp3"})
         return json.dumps({"error": {"code": 800, "message": "no data"}})
 
 
@@ -110,6 +117,30 @@ class ClientTests(unittest.TestCase):
         with self.assertRaises(deezer.ApiError):
             self.dz.get("artist/999999")
         self.assertEqual(self.fake.calls.count(deezer.API + "artist/999999"), 2)
+
+
+
+class PreviewTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.fake = FakeDeezer()
+        self.dz = deezer.Deezer(os.path.join(self.tmp.name, "cache.sqlite"), fetch=self.fake)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_preview_link_is_fetched_fresh_then_reused_until_it_expires(self):
+        url = self.dz.preview("55")
+        self.assertTrue(url.startswith("https://cdnt-preview.dzcdn.net/"))
+        self.assertEqual(self.dz.preview("55"), url)
+        self.assertEqual(sum("track/55" in c for c in self.fake.calls), 1)
+        self.dz._previews["55"] = (time.time() - 1, url)  # pretend it's about to expire
+        self.dz.preview("55")
+        self.assertEqual(sum("track/55" in c for c in self.fake.calls), 2)
+
+    def test_tracks_without_a_preview_or_with_a_strange_link_give_none(self):
+        self.assertIsNone(self.dz.preview("56"))
+        self.assertIsNone(self.dz.preview("57"))
 
 
 if __name__ == "__main__":
